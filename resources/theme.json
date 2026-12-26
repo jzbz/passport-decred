@@ -1,0 +1,17 @@
+{
+  "id": "app_theme",
+  "name": "Decred",
+  "parent": "base_theme",
+  "tokens": {
+    "colors": {
+      "light": {
+        "primary": "#2970ff",
+        "primary-pressed": "#1a56db"
+      },
+      "dark": {
+        "primary": "#3b82ff",
+        "primary-pressed": "#70cbff"
+      }
+    }
+  }
+}

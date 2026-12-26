@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: ISC
+
+import { Theme, UISize, ControlSize, ButtonVariant } from "@ui/theme.slint";
+import { Button } from "@ui/button.slint";
+import { Navigate } from "../../gen/navigate.slint";
+import { PairState, WalletState } from "../../state.slint";
+import { PageHeader, QrDisplayBox } from "../../widgets.slint";
+
+export component PairPage inherits Rectangle {
+    background: Theme.palette-background;
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: parent.width;
+        viewport-height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: parent.width;
+            padding-left: Theme.spacing-lg;
+            padding-right: Theme.spacing-lg;
+            padding-top: Theme.spacing-lg + UISize.control-center-status-bar-height;
+            padding-bottom: Theme.spacing-xl;
+            spacing: Theme.spacing-md;
+
+            PageHeader {
+                title: "Pair Watch-Only Wallet";
+                subtitle: WalletState.account-name + " · " + PairState.derivation-path + " · " + PairState.fingerprint;
+                back-clicked => {
+                    Navigate.backward();
+                }
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                QrDisplayBox {
+                    qr-image: PairState.qr-image;
+                    box-size: 284px;
+                }
+            }
+
+            Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.palette-surface;
+                border-width: 1px;
+                border-color: Theme.palette-border;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 4px;
+
+                    Text {
+                        text: PairState.raw-xpub-mode ? "Extended Public Key (Raw)" : "Koban Pairing QR (UR:DCR-ACCOUNT)";
+                        color: Theme.palette-primary;
+                        font-family: Theme.font-primary;
+                        font-size: 13px;
+                        font-weight: Theme.font-weight-bold;
+                    }
+
+                    Text {
+                        text: PairState.xpub-preview;
+                        color: Theme.palette-foreground;
+                        font-family: Theme.font-primary;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if PairState.status-message != "": Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.palette-surface;
+                border-width: 1px;
+                border-color: PairState.status-is-error ? Theme.palette-danger : Theme.color-success;
+
+                VerticalLayout {
+                    padding: 12px;
+                    Text {
+                        text: PairState.status-message;
+                        color: PairState.status-is-error ? Theme.palette-danger : Theme.color-success;
+                        font-family: Theme.font-primary;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Button {
+                text: "Save .dcracct to Airlock";
+                variant: ButtonVariant.primary;
+                size: ControlSize.md;
+                full-width: true;
+                clicked => {
+                    PairState.save-to-airlock();
+                }
+            }
+
+            Button {
+                text: PairState.raw-xpub-mode ? "Switch to Koban UR QR" : "Switch to Raw dpub/tpub QR";
+                variant: ButtonVariant.secondary;
+                size: ControlSize.md;
+                full-width: true;
+                clicked => {
+                    PairState.toggle-qr-mode();
+                }
+            }
+
+            Text {
+                text: "Watch-only key only — private keys never leave Passport Prime. Derived via KeyOS App Seed from your Passport master backup.";
+                color: Theme.palette-muted;
+                font-family: Theme.font-primary;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+        }
+    }
+}

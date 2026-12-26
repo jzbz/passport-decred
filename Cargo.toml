@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: ISC
+
+[package]
+name = "passport-decred"
+version = "0.1.0"
+edition = "2021"
+license = "ISC"
+description = "Air-gapped Decred hardware wallet for Foundation Passport Prime"
+
+[workspace]
+exclude = [".foundation-sdk"]
+
+[lib]
+name = "passport_decred_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "passport-decred"
+path = "src/main.rs"
+
+[dependencies]
+# KeyOS SDK platform & service APIs (all third-party grantable on KeyOS 1.4+)
+log = "0.4"
+log-server = { package = "xous-api-log", path = ".foundation-sdk/current/lib/keyos/xous/api/log" }
+server = { path = ".foundation-sdk/current/lib/keyos/server" }
+fs = { path = ".foundation-sdk/current/lib/keyos/api/fs" }
+security = { path = ".foundation-sdk/current/lib/keyos/api/security" }
+haptics = { path = ".foundation-sdk/current/lib/keyos/api/haptics" }
+slint-keyos-platform = { path = ".foundation-sdk/current/lib/keyos/slint-keyos-platform/runtime" }
+foundation-themes = { path = ".foundation-sdk/current/lib/keyos/sdk/crates/foundation-themes" }
+
+# Decred consensus & airgap primitives (no hand-rolled curve/KDF math)
+dcr-rs = { version = "0.6.3", default-features = false, features = ["std", "mnemonic", "airgap"] }
+secp256k1 = { version = "0.29", default-features = false, features = ["alloc", "recovery"] }
+minicbor = { version = "0.24", default-features = false, features = ["alloc", "derive"] }
+hmac = { version = "0.13", default-features = false, features = ["zeroize"] }
+sha2 = { version = "0.11", default-features = false, features = ["zeroize"] }
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+# Airgap transport & serialization
+foundation-ur = "0.4.0"
+base64 = "0.22"
+anyhow = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[build-dependencies]
+slint-keyos-platform-build = { path = ".foundation-sdk/current/lib/keyos/slint-keyos-platform/build" }
+
+# Randomness routes to the Passport Prime TRNG on device.
+[patch.crates-io]
+getrandom = { path = ".foundation-sdk/current/lib/keyos/imports/getrandom" }
+
+# Always trap integer overflow on a hardware signer — never wrap amounts silently.
+[profile.release]
+overflow-checks = true

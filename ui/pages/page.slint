@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: ISC
+
+import { Theme, UISize, ControlSize, ButtonVariant } from "@ui/theme.slint";
+import { Button } from "@ui/button.slint";
+import { Chip, ChipColor, ChipSize, ChipVariant } from "@ui/chip.slint";
+import { WalletState } from "../state.slint";
+
+export component HomePage inherits Rectangle {
+    background: Theme.palette-background;
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: parent.width;
+        viewport-height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: parent.width;
+            padding-left: Theme.spacing-lg;
+            padding-right: Theme.spacing-lg;
+            padding-top: Theme.spacing-lg + UISize.control-center-status-bar-height;
+            padding-bottom: Theme.spacing-xl;
+            spacing: Theme.spacing-md;
+
+            // Header: Decred title + clickable Mainnet / Testnet3 toggle chip
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 8px;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+
+                    Text {
+                        text: "Decred";
+                        color: Theme.palette-foreground;
+                        font-family: Theme.font-primary;
+                        font-size: 28px;
+                        font-weight: Theme.font-weight-bold;
+                    }
+
+                    Text {
+                        text: WalletState.account-path;
+                        color: Theme.palette-muted;
+                        font-family: Theme.font-primary;
+                        font-size: Theme.font-size-label;
+                        font-weight: Theme.font-weight-medium;
+                    }
+                }
+
+                VerticalLayout {
+                    alignment: center;
+
+                    Chip {
+                        text: WalletState.network-label;
+                        color: WalletState.is-testnet ? ChipColor.warning : ChipColor.primary;
+                        variant: ChipVariant.soft;
+                        size: ChipSize.md;
+                        clicked => {
+                            WalletState.toggle-network();
+                        }
+                    }
+                }
+            }
+
+            if WalletState.is-testnet: Rectangle {
+                height: 30px;
+                border-radius: 10px;
+                background: Theme.is-dark ? #451a03 : #fef3c7;
+                border-width: 1px;
+                border-color: Theme.is-dark ? #f59e0b : #d97706;
+
+                Text {
+                    text: "TESTNET3 ACTIVE · TAP CHIP ABOVE FOR MAINNET";
+                    color: Theme.is-dark ? #fbbf24 : #92400e;
+                    font-family: Theme.font-primary;
+                    font-size: 12px;
+                    font-weight: Theme.font-weight-bold;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+            }
+
+            if WalletState.passphrase-active: Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.is-dark ? #1e1b4b : #e0e7ff;
+                border-width: 1px;
+                border-color: Theme.palette-primary;
+
+                HorizontalLayout {
+                    padding: 12px;
+                    alignment: space-between;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+
+                        Text {
+                            text: "Hidden Wallet Active";
+                            color: Theme.palette-primary;
+                            font-family: Theme.font-primary;
+                            font-size: 15px;
+                            font-weight: Theme.font-weight-bold;
+                        }
+
+                        Text {
+                            text: "Passphrase session · never saved";
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 12px;
+                        }
+                    }
+
+                    Button {
+                        text: "Exit";
+                        variant: ButtonVariant.secondary;
+                        size: ControlSize.sm;
+                        clicked => {
+                            WalletState.clear-passphrase();
+                        }
+                    }
+                }
+            }
+
+            // Account & companion balance card (tap to switch accounts)
+            Rectangle {
+                border-radius: Theme.radius-lg;
+                background: Theme.is-dark ? #0f1b38 : #eef4ff;
+                border-width: 1px;
+                border-color: Theme.palette-primary;
+
+                TouchArea {
+                    clicked => {
+                        WalletState.open-accounts();
+                    }
+                }
+
+                VerticalLayout {
+                    padding: 18px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        alignment: space-between;
+
+                        Text {
+                            text: WalletState.account-name + " (#" + WalletState.account-index + ")";
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 18px;
+                            font-weight: Theme.font-weight-bold;
+                        }
+
+                        if WalletState.account-fingerprint != "": Text {
+                            text: WalletState.account-fingerprint;
+                            color: Theme.palette-primary;
+                            font-family: Theme.font-primary;
+                            font-size: 15px;
+                            font-weight: Theme.font-weight-bold;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Text {
+                        text: WalletState.balance-dcr;
+                        color: Theme.palette-foreground;
+                        font-family: Theme.font-primary;
+                        font-size: 32px;
+                        font-weight: Theme.font-weight-bold;
+                    }
+
+                    if WalletState.balance-fiat != "": Text {
+                        text: WalletState.balance-fiat;
+                        color: Theme.palette-muted;
+                        font-family: Theme.font-primary;
+                        font-size: 17px;
+                        font-weight: Theme.font-weight-semibold;
+                    }
+
+                    Text {
+                        text: WalletState.balance-note;
+                        color: Theme.palette-muted;
+                        font-family: Theme.font-primary;
+                        font-size: 13px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if WalletState.status-banner != "": Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.palette-surface;
+                border-width: 1px;
+                border-color: Theme.palette-border;
+
+                VerticalLayout {
+                    padding: 12px;
+                    Text {
+                        text: WalletState.status-banner;
+                        color: Theme.palette-foreground;
+                        font-family: Theme.font-primary;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // Primary cold-signer actions: Scan QR & Airlock Files
+            HorizontalLayout {
+                spacing: Theme.spacing-md;
+
+                Button {
+                    horizontal-stretch: 1;
+                    text: "Scan QR";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.lg;
+                    full-width: true;
+                    clicked => {
+                        WalletState.scan-qr();
+                    }
+                }
+
+                Button {
+                    horizontal-stretch: 1;
+                    text: "Airlock Files";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.lg;
+                    full-width: true;
+                    clicked => {
+                        WalletState.open-files();
+                    }
+                }
+            }
+
+            // Receive & Pair Wallet
+            HorizontalLayout {
+                spacing: Theme.spacing-md;
+
+                Button {
+                    horizontal-stretch: 1;
+                    text: "Receive";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        WalletState.open-receive();
+                    }
+                }
+
+                Button {
+                    horizontal-stretch: 1;
+                    text: "Pair Koban";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        WalletState.open-pair();
+                    }
+                }
+            }
+
+            // Accounts & Passphrase
+            HorizontalLayout {
+                spacing: Theme.spacing-md;
+
+                Button {
+                    horizontal-stretch: 1;
+                    text: "Accounts";
+                    variant: ButtonVariant.tertiary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        WalletState.open-accounts();
+                    }
+                }
+
+                Button {
+                    horizontal-stretch: 1;
+                    text: WalletState.passphrase-active ? "Passphrase ●" : "Passphrase";
+                    variant: ButtonVariant.tertiary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        WalletState.open-passphrase();
+                    }
+                }
+            }
+        }
+    }
+}

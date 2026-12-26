@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: ISC
+
+export struct RecipientRow {
+    top-first: string,
+    top-rest: string,
+    bottom-rest: string,
+    bottom-last: string,
+    amount: string,
+}
+
+export struct OpReturnRow {
+    display: string,
+    kind-label: string,
+    byte-len: int,
+}
+
+export struct AccountItem {
+    index: int,
+    name: string,
+    path: string,
+    fingerprint: string,
+    active: bool,
+}
+
+export struct ExchangeFileItem {
+    name: string,
+    kind: string,
+    size-label: string,
+}
+
+export enum TxScreenState {
+    idle,
+    pick-file,
+    review,
+    signed-qr,
+    signed-file,
+    error,
+}
+
+export enum MsgScreenState {
+    idle,
+    review,
+    signed-qr,
+    signed-file,
+    error,
+}
+
+export enum PassphraseStep {
+    warning,
+    enter,
+    confirm,
+    active,
+}
+
+export global WalletState {
+    in-out property <bool> is-testnet: false;
+    in-out property <string> network-label: "Mainnet";
+    in-out property <string> account-name: "Default";
+    in-out property <int> account-index: 0;
+    in-out property <string> account-path: "m/44'/42'/0'";
+    in-out property <string> account-fingerprint: "";
+    in-out property <bool> passphrase-active: false;
+    in-out property <string> balance-dcr: "—";
+    in-out property <string> balance-fiat: "";
+    in-out property <string> balance-note: "Scan or load balance.dcr from Koban";
+    in-out property <string> status-banner: "";
+
+    callback toggle-network();
+    callback scan-qr();
+    callback open-files();
+    callback open-receive();
+    callback open-pair();
+    callback open-accounts();
+    callback open-passphrase();
+    callback clear-passphrase();
+}
+
+export global ReceiveState {
+    in-out property <int> address-index: 0;
+    in-out property <string> derivation-path: "m/44'/42'/0'/0/0";
+    in-out property <string> full-address: "";
+    in-out property <string> top-first: "";
+    in-out property <string> top-rest: "";
+    in-out property <string> bottom-rest: "";
+    in-out property <string> bottom-last: "";
+    in-out property <image> qr-image;
+    in-out property <string> error-message: "";
+
+    callback prev-address();
+    callback next-address();
+    callback refresh();
+}
+
+export global PairState {
+    in-out property <bool> raw-xpub-mode: false;
+    in-out property <string> xpub-preview: "";
+    in-out property <string> derivation-path: "m/44'/42'/0'";
+    in-out property <string> fingerprint: "";
+    in-out property <image> qr-image;
+    in-out property <string> status-message: "";
+    in-out property <bool> status-is-error: false;
+
+    callback toggle-qr-mode();
+    callback save-to-airlock();
+    callback refresh();
+}
+
+export global SignTxState {
+    in-out property <TxScreenState> screen: TxScreenState.idle;
+    in-out property <string> origin-label: "";
+    in-out property <string> signing-account: "";
+    in-out property <string> send-total: "";
+    in-out property <string> fee-display: "";
+    in-out property <string> fee-rate: "";
+    in-out property <string> change-display: "";
+    in-out property <bool> has-change: false;
+    in-out property <bool> fee-warning: false;
+    in-out property <bool> fee-acknowledged: false;
+    in-out property <string> locktime-warning: "";
+    in-out property <int> input-count: 0;
+    in-out property <int> output-count: 0;
+    in-out property <[RecipientRow]> recipients;
+    in-out property <[OpReturnRow]> op-returns;
+    in-out property <[ExchangeFileItem]> files;
+    in-out property <string> files-hint: "";
+    in-out property <image> signed-qr-image;
+    in-out property <int> qr-frame-index: 0;
+    in-out property <int> qr-frame-total: 0;
+    in-out property <bool> qr-paused: false;
+    in-out property <string> saved-filename: "";
+    in-out property <string> error-message: "";
+
+    callback pick-file(string);
+    callback refresh-files();
+    callback approve-sign();
+    callback reject-cancel();
+    callback advance-qr-frame();
+    callback toggle-qr-pause();
+    callback save-signed-to-airlock();
+    callback show-signed-qr();
+}
+
+export global SignMsgState {
+    in-out property <MsgScreenState> screen: MsgScreenState.idle;
+    in-out property <string> derivation-path: "";
+    in-out property <string> top-first: "";
+    in-out property <string> top-rest: "";
+    in-out property <string> bottom-rest: "";
+    in-out property <string> bottom-last: "";
+    in-out property <string> message-text: "";
+    in-out property <bool> has-warning: false;
+    in-out property <string> warning-text: "";
+    in-out property <image> signed-qr-image;
+    in-out property <string> signature-b64: "";
+    in-out property <string> saved-filename: "";
+    in-out property <string> error-message: "";
+
+    callback approve-sign();
+    callback reject-cancel();
+    callback save-signed-to-airlock();
+    callback show-signed-qr();
+}
+
+export global AccountsState {
+    in-out property <[AccountItem]> accounts;
+    in-out property <string> new-account-name: "";
+    in-out property <string> status-message: "";
+    in-out property <bool> status-is-error: false;
+
+    callback select-account(int);
+    callback create-account(string);
+    callback export-all-to-airlock();
+}
+
+export global PassphraseState {
+    in-out property <PassphraseStep> step: PassphraseStep.warning;
+    in-out property <string> draft-passphrase: "";
+    in-out property <bool> reveal-passphrase: false;
+    in-out property <string> preview-fingerprint: "";
+    in-out property <string> error-message: "";
+
+    callback begin-entry();
+    callback preview-passphrase(string);
+    callback confirm-activate();
+    callback clear-passphrase();
+    callback cancel();
+}

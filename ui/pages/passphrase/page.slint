@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: ISC
+
+import { Theme, UISize, ControlSize, ButtonVariant } from "@ui/theme.slint";
+import { Button } from "@ui/button.slint";
+import { Input } from "@ui/input.slint";
+import { Navigate } from "../../gen/navigate.slint";
+import { PassphraseState, PassphraseStep, WalletState } from "../../state.slint";
+import { PageHeader } from "../../widgets.slint";
+
+export component PassphrasePage inherits Rectangle {
+    background: Theme.palette-background;
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: parent.width;
+        viewport-height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: parent.width;
+            padding-left: Theme.spacing-lg;
+            padding-right: Theme.spacing-lg;
+            padding-top: Theme.spacing-lg + UISize.control-center-status-bar-height;
+            padding-bottom: Theme.spacing-xl;
+            spacing: Theme.spacing-md;
+
+            PageHeader {
+                title: "Passphrase Wallet";
+                subtitle: "BIP-39 25th word · session only";
+                back-clicked => {
+                    PassphraseState.cancel();
+                    Navigate.backward();
+                }
+            }
+
+            if PassphraseState.step == PassphraseStep.warning: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.color-warning;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "Hidden Wallet Rules";
+                            color: Theme.color-warning;
+                            font-family: Theme.font-primary;
+                            font-size: 19px;
+                            font-weight: Theme.font-weight-bold;
+                        }
+
+                        Text {
+                            text: "• Passphrases are never stored on Passport Prime.\n• Any typo opens a different, empty wallet — always verify the fingerprint.\n• Keep your passphrase backed up separately from your Passport seed.";
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 15px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Continue";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        PassphraseState.begin-entry();
+                    }
+                }
+            }
+
+            if PassphraseState.step == PassphraseStep.enter: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                Input {
+                    label: "BIP-39 Passphrase";
+                    placeholder: "Enter passphrase";
+                    input-type: PassphraseState.reveal-passphrase ? InputType.text : InputType.password;
+                    value <=> PassphraseState.draft-passphrase;
+                    error: PassphraseState.error-message;
+                    submitted(val) => {
+                        PassphraseState.preview-passphrase(val);
+                    }
+                }
+
+                Button {
+                    text: PassphraseState.reveal-passphrase ? "Hide Characters" : "Show Characters";
+                    variant: ButtonVariant.tertiary;
+                    size: ControlSize.sm;
+                    full-width: true;
+                    clicked => {
+                        PassphraseState.reveal-passphrase = !PassphraseState.reveal-passphrase;
+                    }
+                }
+
+                Button {
+                    text: "Compute Fingerprint";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.md;
+                    disabled: PassphraseState.draft-passphrase == "";
+                    full-width: true;
+                    clicked => {
+                        PassphraseState.preview-passphrase(PassphraseState.draft-passphrase);
+                    }
+                }
+            }
+
+            if PassphraseState.step == PassphraseStep.confirm: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.is-dark ? #0f1b38 : #eef4ff;
+                    border-width: 1px;
+                    border-color: Theme.palette-primary;
+
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "ACCOUNT #0 FINGERPRINT (" + WalletState.network-label + ")";
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 13px;
+                            font-weight: Theme.font-weight-bold;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: PassphraseState.preview-fingerprint;
+                            color: Theme.palette-primary;
+                            font-family: Theme.font-primary;
+                            font-size: 32px;
+                            font-weight: Theme.font-weight-bold;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Confirm this matches your expected hidden wallet before activating.";
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Activate Hidden Wallet";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        PassphraseState.confirm-activate();
+                        Navigate.home({});
+                    }
+                }
+
+                Button {
+                    text: "Re-enter Passphrase";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        PassphraseState.begin-entry();
+                    }
+                }
+            }
+
+            if PassphraseState.step == PassphraseStep.active: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-primary;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "Hidden Wallet Active";
+                            color: Theme.palette-primary;
+                            font-family: Theme.font-primary;
+                            font-size: 20px;
+                            font-weight: Theme.font-weight-bold;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Account #0 Fingerprint: " + WalletState.account-fingerprint;
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 16px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Switch to Different Passphrase";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        PassphraseState.begin-entry();
+                    }
+                }
+
+                Button {
+                    text: "Exit Hidden Wallet (Clear Passphrase)";
+                    variant: ButtonVariant.danger;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        PassphraseState.clear-passphrase();
+                        Navigate.home({});
+                    }
+                }
+            }
+        }
+    }
+}

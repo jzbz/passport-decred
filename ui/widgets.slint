@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: ISC
+
+import { Theme, UISize, Images } from "@ui/theme.slint";
+import { IconButton, IconButtonVariant, IconButtonSize } from "@ui/icon_button.slint";
+import { WalletState } from "state.slint";
+
+export component PageHeader inherits VerticalLayout {
+    in property <string> title: "";
+    in property <string> subtitle: "";
+    in property <bool> show-back: true;
+    callback back-clicked();
+
+    spacing: 6px;
+
+    HorizontalLayout {
+        spacing: 12px;
+        alignment: start;
+
+        if root.show-back: IconButton {
+            icon: Images.icon("chevron-left", 22px);
+            variant: IconButtonVariant.default;
+            size: IconButtonSize.sm;
+            label: "Back";
+            clicked => {
+                root.back-clicked();
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                color: Theme.palette-foreground;
+                font-family: Theme.font-primary;
+                font-size: Theme.font-size-title;
+                font-weight: Theme.font-weight-bold;
+                overflow: elide;
+            }
+
+            if root.subtitle != "": Text {
+                text: root.subtitle;
+                color: Theme.palette-muted;
+                font-family: Theme.font-primary;
+                font-size: Theme.font-size-label;
+                font-weight: Theme.font-weight-medium;
+                overflow: elide;
+            }
+        }
+    }
+
+    if WalletState.is-testnet: Rectangle {
+        height: 28px;
+        border-radius: 10px;
+        background: Theme.is-dark ? #451a03 : #fef3c7;
+        border-width: 1px;
+        border-color: Theme.is-dark ? #f59e0b : #d97706;
+
+        Text {
+            text: "TESTNET3 MODE · TEST COINS ONLY";
+            color: Theme.is-dark ? #fbbf24 : #92400e;
+            font-family: Theme.font-primary;
+            font-size: 12px;
+            font-weight: Theme.font-weight-bold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    if WalletState.passphrase-active: Rectangle {
+        height: 26px;
+        border-radius: 10px;
+        background: Theme.is-dark ? #1e1b4b : #e0e7ff;
+        border-width: 1px;
+        border-color: Theme.palette-primary;
+
+        Text {
+            text: "HIDDEN WALLET ACTIVE · " + WalletState.account-fingerprint;
+            color: Theme.palette-primary;
+            font-family: Theme.font-primary;
+            font-size: 12px;
+            font-weight: Theme.font-weight-bold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component AddressChunkCard inherits Rectangle {
+    in property <string> top-first: "";
+    in property <string> top-rest: "";
+    in property <string> bottom-rest: "";
+    in property <string> bottom-last: "";
+    in property <string> caption: "";
+
+    background: Theme.palette-surface;
+    border-width: 1px;
+    border-color: Theme.palette-border;
+    border-radius: Theme.radius-md;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 6px;
+
+        if root.caption != "": Text {
+            text: root.caption;
+            color: Theme.palette-muted;
+            font-family: Theme.font-primary;
+            font-size: Theme.font-size-label;
+            font-weight: Theme.font-weight-semibold;
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: center;
+
+            Text {
+                text: root.top-first;
+                color: Theme.palette-primary;
+                font-family: Theme.font-primary;
+                font-size: 21px;
+                font-weight: Theme.font-weight-bold;
+            }
+
+            if root.top-rest != "": Text {
+                text: root.top-rest;
+                color: Theme.palette-foreground;
+                font-family: Theme.font-primary;
+                font-size: 21px;
+                font-weight: Theme.font-weight-medium;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: center;
+
+            if root.bottom-rest != "": Text {
+                text: root.bottom-rest;
+                color: Theme.palette-foreground;
+                font-family: Theme.font-primary;
+                font-size: 21px;
+                font-weight: Theme.font-weight-medium;
+            }
+
+            Text {
+                text: root.bottom-last;
+                color: Theme.palette-primary;
+                font-family: Theme.font-primary;
+                font-size: 21px;
+                font-weight: Theme.font-weight-bold;
+            }
+        }
+    }
+}
+
+export component QrDisplayBox inherits Rectangle {
+    in property <image> qr-image;
+    in property <length> box-size: 296px;
+
+    width: root.box-size;
+    height: root.box-size;
+    background: #ffffff;
+    border-radius: 20px;
+    border-width: 1px;
+    border-color: Theme.palette-border;
+
+    Image {
+        x: 12px;
+        y: 12px;
+        width: parent.width - 24px;
+        height: parent.height - 24px;
+        source: root.qr-image;
+        image-fit: contain;
+        image-rendering: pixelated;
+    }
+}

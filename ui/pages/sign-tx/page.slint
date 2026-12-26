@@ -1,0 +1,550 @@
+// SPDX-License-Identifier: ISC
+
+import { Theme, UISize, ControlSize, ButtonVariant } from "@ui/theme.slint";
+import { Button } from "@ui/button.slint";
+import { Checkbox } from "@ui/checkbox.slint";
+import { SlideToConfirm } from "@ui/slide_to_confirm.slint";
+import { Navigate } from "../../gen/navigate.slint";
+import { SignTxState, TxScreenState, WalletState } from "../../state.slint";
+import { PageHeader, AddressChunkCard, QrDisplayBox } from "../../widgets.slint";
+
+export component SignTxPage inherits Rectangle {
+    background: Theme.palette-background;
+
+    Timer {
+        interval: 320ms;
+        running: SignTxState.screen == TxScreenState.signed-qr
+            && SignTxState.qr-frame-total > 1
+            && !SignTxState.qr-paused;
+        triggered => {
+            SignTxState.advance-qr-frame();
+        }
+    }
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: parent.width;
+        viewport-height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: parent.width;
+            padding-left: Theme.spacing-lg;
+            padding-right: Theme.spacing-lg;
+            padding-top: Theme.spacing-lg + UISize.control-center-status-bar-height;
+            padding-bottom: Theme.spacing-xl;
+            spacing: Theme.spacing-md;
+
+            // ---------------- PICK FILE (Airlock / USB) ----------------
+            if SignTxState.screen == TxScreenState.pick-file: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                PageHeader {
+                    title: "Airlock Exchange";
+                    subtitle: SignTxState.files-hint;
+                    back-clicked => {
+                        Navigate.backward();
+                    }
+                }
+
+                if SignTxState.files.length == 0: Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-border;
+
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "No Decred files found";
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 18px;
+                            font-weight: Theme.font-weight-bold;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: "Save an unsigned transaction (*.dcrtx), message request (*.dcrmsg), or balance.dcr from Decred Koban to Passport Airlock or USB, then tap Refresh.";
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                for item in SignTxState.files: Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-border;
+
+                    TouchArea {
+                        clicked => {
+                            SignTxState.pick-file(item.name);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+
+                            Text {
+                                text: item.name;
+                                color: Theme.palette-foreground;
+                                font-family: Theme.font-primary;
+                                font-size: 17px;
+                                font-weight: Theme.font-weight-semibold;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: item.kind + " · " + item.size-label;
+                                color: Theme.palette-muted;
+                                font-family: Theme.font-primary;
+                                font-size: 13px;
+                            }
+                        }
+
+                        Text {
+                            text: "Open ›";
+                            color: Theme.palette-primary;
+                            font-family: Theme.font-primary;
+                            font-size: 15px;
+                            font-weight: Theme.font-weight-bold;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Refresh Files";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignTxState.refresh-files();
+                    }
+                }
+            }
+
+            // ---------------- REVIEW TRANSACTION ----------------
+            if SignTxState.screen == TxScreenState.review: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                PageHeader {
+                    title: "Review Transaction";
+                    subtitle: SignTxState.signing-account + " · " + SignTxState.origin-label;
+                    back-clicked => {
+                        SignTxState.reject-cancel();
+                        Navigate.backward();
+                    }
+                }
+
+                // Headline send amount
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.is-dark ? #0f1b38 : #eef4ff;
+                    border-width: 1px;
+                    border-color: Theme.palette-primary;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 4px;
+
+                        Text {
+                            text: "SENDING (" + WalletState.network-label + ")";
+                            color: Theme.palette-primary;
+                            font-family: Theme.font-primary;
+                            font-size: 13px;
+                            font-weight: Theme.font-weight-bold;
+                        }
+
+                        Text {
+                            text: SignTxState.send-total;
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 28px;
+                            font-weight: Theme.font-weight-bold;
+                        }
+
+                        Text {
+                            text: SignTxState.input-count + " input(s) verified against funding tx · " + SignTxState.output-count + " output(s)";
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Per-recipient verification cards
+                for recip[idx] in SignTxState.recipients: VerticalLayout {
+                    spacing: 4px;
+
+                    AddressChunkCard {
+                        caption: "Recipient #" + (idx + 1) + " · " + recip.amount;
+                        top-first: recip.top-first;
+                        top-rest: recip.top-rest;
+                        bottom-rest: recip.bottom-rest;
+                        bottom-last: recip.bottom-last;
+                    }
+                }
+
+                // OP_RETURN data outputs (e.g. Rosen Bridge / memos)
+                for op in SignTxState.op-returns: Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.color-warning;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+
+                        Text {
+                            text: "OP_RETURN DATA (" + op.kind-label + " · " + op.byte-len + " B · 0 DCR)";
+                            color: Theme.color-warning;
+                            font-family: Theme.font-primary;
+                            font-size: 12px;
+                            font-weight: Theme.font-weight-bold;
+                        }
+
+                        Text {
+                            text: op.display;
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 15px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Fee & Verified Change summary card
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: SignTxState.fee-warning ? Theme.palette-danger : Theme.palette-border;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Network Fee";
+                                color: Theme.palette-muted;
+                                font-family: Theme.font-primary;
+                                font-size: 15px;
+                            }
+                            Text {
+                                text: SignTxState.fee-display;
+                                color: SignTxState.fee-warning ? Theme.palette-danger : Theme.palette-foreground;
+                                font-family: Theme.font-primary;
+                                font-size: 16px;
+                                font-weight: Theme.font-weight-bold;
+                            }
+                        }
+
+                        if SignTxState.fee-rate != "": Text {
+                            text: SignTxState.fee-rate;
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 13px;
+                            horizontal-alignment: right;
+                        }
+
+                        if SignTxState.has-change: HorizontalLayout {
+                            alignment: space-between;
+                            Text {
+                                text: "Verified Change (Own Keys)";
+                                color: Theme.color-success;
+                                font-family: Theme.font-primary;
+                                font-size: 14px;
+                                font-weight: Theme.font-weight-semibold;
+                            }
+                            Text {
+                                text: SignTxState.change-display;
+                                color: Theme.palette-foreground;
+                                font-family: Theme.font-primary;
+                                font-size: 15px;
+                                font-weight: Theme.font-weight-semibold;
+                            }
+                        }
+                    }
+                }
+
+                if SignTxState.locktime-warning != "": Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.is-dark ? #451a03 : #fef3c7;
+                    border-width: 1px;
+                    border-color: Theme.color-warning;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        Text {
+                            text: "Notice: " + SignTxState.locktime-warning;
+                            color: Theme.is-dark ? #fbbf24 : #92400e;
+                            font-family: Theme.font-primary;
+                            font-size: 14px;
+                            font-weight: Theme.font-weight-semibold;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if SignTxState.fee-warning: Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.is-dark ? #3b0d0d : #fee2e2;
+                    border-width: 1px;
+                    border-color: Theme.palette-danger;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "Unusually High Fee Warning";
+                            color: Theme.palette-danger;
+                            font-family: Theme.font-primary;
+                            font-size: 15px;
+                            font-weight: Theme.font-weight-bold;
+                        }
+
+                        Checkbox {
+                            label: "I understand and approve this fee";
+                            checked <=> SignTxState.fee-acknowledged;
+                        }
+                    }
+                }
+
+                SlideToConfirm {
+                    width: 100%;
+                    label: "Sign";
+                    hint: (SignTxState.fee-warning && !SignTxState.fee-acknowledged)
+                        ? "Acknowledge fee warning first"
+                        : "Slide to Sign Transaction";
+                    confirmed-label: "Signed";
+                    disabled: SignTxState.fee-warning && !SignTxState.fee-acknowledged;
+                    activated => {
+                        SignTxState.approve-sign();
+                    }
+                }
+
+                Button {
+                    text: "Reject";
+                    variant: ButtonVariant.danger;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignTxState.reject-cancel();
+                        Navigate.backward();
+                    }
+                }
+            }
+
+            // ---------------- SIGNED QR OUTPUT ----------------
+            if SignTxState.screen == TxScreenState.signed-qr: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                PageHeader {
+                    title: "Transaction Signed";
+                    subtitle: SignTxState.qr-frame-total > 1
+                        ? ("Scan animated QR in Koban · Frame " + (SignTxState.qr-frame-index + 1) + " / " + SignTxState.qr-frame-total)
+                        : "Scan QR in Decred Koban to broadcast";
+                    back-clicked => {
+                        SignTxState.reject-cancel();
+                        Navigate.backward();
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    QrDisplayBox {
+                        qr-image: SignTxState.signed-qr-image;
+                        box-size: 312px;
+                    }
+                }
+
+                if SignTxState.qr-frame-total > 1: HorizontalLayout {
+                    spacing: Theme.spacing-md;
+
+                    Button {
+                        horizontal-stretch: 1;
+                        text: SignTxState.qr-paused ? "Resume" : "Pause";
+                        variant: ButtonVariant.secondary;
+                        size: ControlSize.sm;
+                        full-width: true;
+                        clicked => {
+                            SignTxState.toggle-qr-pause();
+                        }
+                    }
+
+                    Button {
+                        horizontal-stretch: 1;
+                        text: "Next Frame";
+                        variant: ButtonVariant.secondary;
+                        size: ControlSize.sm;
+                        full-width: true;
+                        clicked => {
+                            SignTxState.advance-qr-frame();
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Also Save to Airlock";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignTxState.save-signed-to-airlock();
+                    }
+                }
+
+                Button {
+                    text: "Done";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignTxState.reject-cancel();
+                        Navigate.home({});
+                    }
+                }
+            }
+
+            // ---------------- SIGNED FILE SAVED ----------------
+            if SignTxState.screen == TxScreenState.signed-file: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                PageHeader {
+                    title: "Signed & Saved";
+                    subtitle: "Ready for Decred Koban";
+                    back-clicked => {
+                        SignTxState.reject-cancel();
+                        Navigate.home({});
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.color-success;
+
+                    VerticalLayout {
+                        padding: 20px;
+                        spacing: 10px;
+
+                        Text {
+                            text: "Transaction Signed";
+                            color: Theme.color-success;
+                            font-family: Theme.font-primary;
+                            font-size: 22px;
+                            font-weight: Theme.font-weight-bold;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: SignTxState.saved-filename;
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 16px;
+                            font-weight: Theme.font-weight-semibold;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: "Import this signed file into Decred Koban to verify and broadcast to the Decred network.";
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 14px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Show Signed QR Instead";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignTxState.show-signed-qr();
+                    }
+                }
+
+                Button {
+                    text: "Done";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignTxState.reject-cancel();
+                        Navigate.home({});
+                    }
+                }
+            }
+
+            // ---------------- ERROR ----------------
+            if SignTxState.screen == TxScreenState.error || SignTxState.screen == TxScreenState.idle: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                PageHeader {
+                    title: SignTxState.screen == TxScreenState.error ? "Refused" : "Sign Transaction";
+                    back-clicked => {
+                        SignTxState.reject-cancel();
+                        Navigate.backward();
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: SignTxState.screen == TxScreenState.error ? Theme.palette-danger : Theme.palette-border;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 8px;
+
+                        Text {
+                            text: SignTxState.screen == TxScreenState.error
+                                ? SignTxState.error-message
+                                : "Scan a Decred QR code or load a .dcrtx file from Airlock.";
+                            color: SignTxState.screen == TxScreenState.error ? Theme.palette-danger : Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 16px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Back to Home";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignTxState.reject-cancel();
+                        Navigate.home({});
+                    }
+                }
+            }
+        }
+    }
+}

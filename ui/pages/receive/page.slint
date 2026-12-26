@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: ISC
+
+import { Theme, UISize, ControlSize, ButtonVariant } from "@ui/theme.slint";
+import { Button } from "@ui/button.slint";
+import { Navigate } from "../../gen/navigate.slint";
+import { ReceiveState, WalletState } from "../../state.slint";
+import { PageHeader, AddressChunkCard, QrDisplayBox } from "../../widgets.slint";
+
+export component ReceivePage inherits Rectangle {
+    background: Theme.palette-background;
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: parent.width;
+        viewport-height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: parent.width;
+            padding-left: Theme.spacing-lg;
+            padding-right: Theme.spacing-lg;
+            padding-top: Theme.spacing-lg + UISize.control-center-status-bar-height;
+            padding-bottom: Theme.spacing-xl;
+            spacing: Theme.spacing-md;
+
+            PageHeader {
+                title: "Receive Address";
+                subtitle: WalletState.account-name + " · " + ReceiveState.derivation-path;
+                back-clicked => {
+                    Navigate.backward();
+                }
+            }
+
+            if ReceiveState.error-message != "": Rectangle {
+                border-radius: Theme.radius-md;
+                background: Theme.palette-surface;
+                border-width: 1px;
+                border-color: Theme.palette-danger;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 10px;
+                    Text {
+                        text: ReceiveState.error-message;
+                        color: Theme.palette-danger;
+                        font-family: Theme.font-primary;
+                        font-size: 16px;
+                        wrap: word-wrap;
+                    }
+                    Button {
+                        text: "Retry";
+                        variant: ButtonVariant.primary;
+                        size: ControlSize.md;
+                        full-width: true;
+                        clicked => {
+                            ReceiveState.refresh();
+                        }
+                    }
+                }
+            }
+
+            if ReceiveState.error-message == "": VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                HorizontalLayout {
+                    alignment: center;
+                    QrDisplayBox {
+                        qr-image: ReceiveState.qr-image;
+                        box-size: 288px;
+                    }
+                }
+
+                AddressChunkCard {
+                    caption: "Address #" + ReceiveState.address-index + " · Verify start & end groups";
+                    top-first: ReceiveState.top-first;
+                    top-rest: ReceiveState.top-rest;
+                    bottom-rest: ReceiveState.bottom-rest;
+                    bottom-last: ReceiveState.bottom-last;
+                }
+
+                HorizontalLayout {
+                    spacing: Theme.spacing-md;
+
+                    Button {
+                        horizontal-stretch: 1;
+                        text: "Prev";
+                        variant: ButtonVariant.secondary;
+                        size: ControlSize.md;
+                        disabled: ReceiveState.address-index <= 0;
+                        full-width: true;
+                        clicked => {
+                            ReceiveState.prev-address();
+                        }
+                    }
+
+                    Button {
+                        horizontal-stretch: 1;
+                        text: "Next";
+                        variant: ButtonVariant.primary;
+                        size: ControlSize.md;
+                        full-width: true;
+                        clicked => {
+                            ReceiveState.next-address();
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

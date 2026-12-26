@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: ISC
+
+# Foundation application configuration for Decred on Passport Prime.
+#
+# IMPORTANT: `app-id` is permanent key-derivation material!
+# KeyOS derives this app's seed via HMAC-SHA256(key = app_id, msg = master_seed).
+# Never rotate `app-id` after users hold funds.
+app-name = "passport-decred"
+friendly-app-name = "Decred"
+launcher-app-name = "Decred"
+description = "Air-gapped Decred hardware wallet for Passport Prime"
+icon = "resources/icon.svg"
+theme = "resources/theme.json"
+app-id = "0x4465637265642050617373706f727400"
+min-keyos-version = "1.4.0"
+
+[publisher]
+name = "Decred"
+contact-email = "dev@decred.org"
+support-url = "https://decred.org"
+
+[permissions]
+template = ["gui-app", "fs-generic", "navigable"]
+"os/security" = ["GetAppSeed", "GetDeviceId", "GetOsVersionInfo"]
+"os/settings" = ["GetDeviceName", "GetLocale", "GetPrimeColor", "GetAirlockMode"]
+"os/haptics" = ["Vibrate"]
+"os/fs" = [
+    "GetAirlockReadAccess",
+    "GetAirlockWriteAccess",
+    "GetUsbReadAccess",
+    "GetUsbWriteAccess",
+]
+
+# Universal QR scanner routing from the KeyOS launcher.
+[[qr-match-rules]]
+id = "dcr-sign-request"
+id-localizations = { en = "Decred Transaction" }
+sub-rules = { sign-request = { UR = { ur-type = "dcr-sign-request" } } }
+
+[[qr-match-rules]]
+id = "dcr-sign-message"
+id-localizations = { en = "Decred Message" }
+sub-rules = { sign-message = { UR = { ur-type = "dcr-sign-message" } } }
+
+[[qr-match-rules]]
+id = "dcr-balance"
+id-localizations = { en = "Decred Balance" }
+[qr-match-rules.sub-rules]
+balance-ur = { UR = { ur-type = "dcr-balance" } }
+balance-qr = { QR = { regex-pattern = "(?i)^\\s*ur:dcr-balance/" } }

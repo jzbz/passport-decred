@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: ISC
+
+import { Theme, UISize, ControlSize, ButtonVariant } from "@ui/theme.slint";
+import { Button } from "@ui/button.slint";
+import { SlideToConfirm } from "@ui/slide_to_confirm.slint";
+import { Navigate } from "../../gen/navigate.slint";
+import { SignMsgState, MsgScreenState } from "../../state.slint";
+import { PageHeader, AddressChunkCard, QrDisplayBox } from "../../widgets.slint";
+
+export component SignMsgPage inherits Rectangle {
+    background: Theme.palette-background;
+
+    Flickable {
+        width: parent.width;
+        height: parent.height;
+        viewport-width: parent.width;
+        viewport-height: content.preferred-height;
+
+        content := VerticalLayout {
+            width: parent.width;
+            padding-left: Theme.spacing-lg;
+            padding-right: Theme.spacing-lg;
+            padding-top: Theme.spacing-lg + UISize.control-center-status-bar-height;
+            padding-bottom: Theme.spacing-xl;
+            spacing: Theme.spacing-md;
+
+            if SignMsgState.screen == MsgScreenState.review: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                PageHeader {
+                    title: "Sign Message";
+                    subtitle: SignMsgState.derivation-path;
+                    back-clicked => {
+                        SignMsgState.reject-cancel();
+                        Navigate.backward();
+                    }
+                }
+
+                AddressChunkCard {
+                    caption: "Signing Address (Re-derived on Device)";
+                    top-first: SignMsgState.top-first;
+                    top-rest: SignMsgState.top-rest;
+                    bottom-rest: SignMsgState.bottom-rest;
+                    bottom-last: SignMsgState.bottom-last;
+                }
+
+                if SignMsgState.has-warning: Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.is-dark ? #451a03 : #fef3c7;
+                    border-width: 1px;
+                    border-color: Theme.color-warning;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        Text {
+                            text: SignMsgState.warning-text;
+                            color: Theme.is-dark ? #fbbf24 : #92400e;
+                            font-family: Theme.font-primary;
+                            font-size: 13px;
+                            font-weight: Theme.font-weight-semibold;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-border;
+
+                    VerticalLayout {
+                        padding: 14px;
+                        spacing: 6px;
+
+                        Text {
+                            text: "MESSAGE";
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 12px;
+                            font-weight: Theme.font-weight-bold;
+                        }
+
+                        Text {
+                            text: SignMsgState.message-text;
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 17px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                SlideToConfirm {
+                    width: 100%;
+                    label: "Sign";
+                    hint: "Slide to Sign Message";
+                    confirmed-label: "Signed";
+                    activated => {
+                        SignMsgState.approve-sign();
+                    }
+                }
+
+                Button {
+                    text: "Reject";
+                    variant: ButtonVariant.danger;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignMsgState.reject-cancel();
+                        Navigate.backward();
+                    }
+                }
+            }
+
+            if SignMsgState.screen == MsgScreenState.signed-qr: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                PageHeader {
+                    title: "Message Signed";
+                    subtitle: "Scan UR:DCR-SIGNATURE in Koban";
+                    back-clicked => {
+                        SignMsgState.reject-cancel();
+                        Navigate.home({});
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: center;
+                    QrDisplayBox {
+                        qr-image: SignMsgState.signed-qr-image;
+                        box-size: 292px;
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-border;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 4px;
+
+                        Text {
+                            text: "BASE64 SIGNATURE";
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 12px;
+                            font-weight: Theme.font-weight-bold;
+                        }
+
+                        Text {
+                            text: SignMsgState.signature-b64;
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Save .dcrmsg to Airlock";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignMsgState.save-signed-to-airlock();
+                    }
+                }
+
+                Button {
+                    text: "Done";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignMsgState.reject-cancel();
+                        Navigate.home({});
+                    }
+                }
+            }
+
+            if SignMsgState.screen == MsgScreenState.signed-file: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                PageHeader {
+                    title: "Signature Saved";
+                    subtitle: "Ready for Decred Koban";
+                    back-clicked => {
+                        SignMsgState.reject-cancel();
+                        Navigate.home({});
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-lg;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.color-success;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 8px;
+
+                        Text {
+                            text: "Message Signed";
+                            color: Theme.color-success;
+                            font-family: Theme.font-primary;
+                            font-size: 20px;
+                            font-weight: Theme.font-weight-bold;
+                            horizontal-alignment: center;
+                        }
+
+                        Text {
+                            text: SignMsgState.saved-filename;
+                            color: Theme.palette-foreground;
+                            font-family: Theme.font-primary;
+                            font-size: 15px;
+                            font-weight: Theme.font-weight-semibold;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+
+                        Text {
+                            text: SignMsgState.signature-b64;
+                            color: Theme.palette-muted;
+                            font-family: Theme.font-primary;
+                            font-size: 12px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Show Signature QR";
+                    variant: ButtonVariant.secondary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignMsgState.show-signed-qr();
+                    }
+                }
+
+                Button {
+                    text: "Done";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignMsgState.reject-cancel();
+                        Navigate.home({});
+                    }
+                }
+            }
+
+            if SignMsgState.screen == MsgScreenState.error || SignMsgState.screen == MsgScreenState.idle: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                PageHeader {
+                    title: SignMsgState.screen == MsgScreenState.error ? "Message Refused" : "Sign Message";
+                    back-clicked => {
+                        SignMsgState.reject-cancel();
+                        Navigate.backward();
+                    }
+                }
+
+                Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-danger;
+
+                    VerticalLayout {
+                        padding: 16px;
+                        Text {
+                            text: SignMsgState.error-message;
+                            color: Theme.palette-danger;
+                            font-family: Theme.font-primary;
+                            font-size: 16px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                Button {
+                    text: "Back to Home";
+                    variant: ButtonVariant.primary;
+                    size: ControlSize.md;
+                    full-width: true;
+                    clicked => {
+                        SignMsgState.reject-cancel();
+                        Navigate.home({});
+                    }
+                }
+            }
+        }
+    }
+}
