@@ -31,7 +31,7 @@ export component PairPage inherits Rectangle {
                 }
             }
 
-            HorizontalLayout {
+            if PairState.xpub-preview != "": HorizontalLayout {
                 alignment: center;
                 QrDisplayBox {
                     qr-image: PairState.qr-image;
@@ -39,7 +39,7 @@ export component PairPage inherits Rectangle {
                 }
             }
 
-            Rectangle {
+            if PairState.xpub-preview != "": Rectangle {
                 border-radius: Theme.radius-md;
                 background: Theme.palette-surface;
                 border-width: 1px;
@@ -85,7 +85,17 @@ export component PairPage inherits Rectangle {
                 }
             }
 
-            Button {
+            if PairState.xpub-preview == "": Button {
+                text: "Retry";
+                variant: ButtonVariant.primary;
+                size: ControlSize.md;
+                full-width: true;
+                clicked => {
+                    PairState.refresh();
+                }
+            }
+
+            if PairState.xpub-preview != "": Button {
                 text: "Save .dcracct to Airlock";
                 variant: ButtonVariant.primary;
                 size: ControlSize.md;
@@ -95,7 +105,7 @@ export component PairPage inherits Rectangle {
                 }
             }
 
-            Button {
+            if PairState.xpub-preview != "": Button {
                 text: PairState.raw-xpub-mode ? "Switch to Koban UR QR" : "Switch to Raw dpub/tpub QR";
                 variant: ButtonVariant.secondary;
                 size: ControlSize.md;

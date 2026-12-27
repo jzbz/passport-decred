@@ -153,6 +153,15 @@ export component PassphrasePage inherits Rectangle {
                     }
                 }
 
+                if PassphraseState.error-message != "": Text {
+                    text: PassphraseState.error-message;
+                    color: Theme.palette-danger;
+                    font-family: Theme.font-primary;
+                    font-size: 14px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+
                 Button {
                     text: "Activate Hidden Wallet";
                     variant: ButtonVariant.primary;
@@ -160,7 +169,6 @@ export component PassphrasePage inherits Rectangle {
                     full-width: true;
                     clicked => {
                         PassphraseState.confirm-activate();
-                        Navigate.home({});
                     }
                 }
 
@@ -198,7 +206,7 @@ export component PassphrasePage inherits Rectangle {
                         }
 
                         Text {
-                            text: "Account #0 Fingerprint: " + WalletState.account-fingerprint;
+                            text: "Account #" + WalletState.account-index + " Fingerprint: " + WalletState.account-fingerprint;
                             color: Theme.palette-foreground;
                             font-family: Theme.font-primary;
                             font-size: 16px;

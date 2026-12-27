@@ -39,6 +39,8 @@ zeroize = { version = "1", default-features = false, features = ["alloc"] }
 
 # Airgap transport & serialization
 foundation-ur = "0.4.0"
+qrcode = { version = "0.12", default-features = false }
+getrandom = "0.2"
 base64 = "0.22"
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
@@ -51,6 +53,16 @@ slint-keyos-platform-build = { path = ".foundation-sdk/current/lib/keyos/slint-k
 [patch.crates-io]
 getrandom = { path = ".foundation-sdk/current/lib/keyos/imports/getrandom" }
 
+# Optimize crypto/rendering dependencies even in dev builds so default
+# `foundation build` images do not wedge ARMv7 Passport Prime hardware.
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 3
+
 # Always trap integer overflow on a hardware signer — never wrap amounts silently.
 [profile.release]
 overflow-checks = true
+lto = "thin"
+codegen-units = 1

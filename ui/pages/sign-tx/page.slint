@@ -3,13 +3,17 @@
 import { Theme, UISize, ControlSize, ButtonVariant } from "@ui/theme.slint";
 import { Button } from "@ui/button.slint";
 import { Checkbox } from "@ui/checkbox.slint";
-import { SlideToConfirm } from "@ui/slide_to_confirm.slint";
 import { Navigate } from "../../gen/navigate.slint";
 import { SignTxState, TxScreenState, WalletState } from "../../state.slint";
-import { PageHeader, AddressChunkCard, QrDisplayBox } from "../../widgets.slint";
+import { PageHeader, AddressChunkCard, QrDisplayBox, ConfirmSlider } from "../../widgets.slint";
 
 export component SignTxPage inherits Rectangle {
     background: Theme.palette-background;
+
+    private property <TxScreenState> watched-screen: SignTxState.screen;
+    changed watched-screen => {
+        flick.viewport-y = 0px;
+    }
 
     Timer {
         interval: 320ms;
@@ -21,7 +25,7 @@ export component SignTxPage inherits Rectangle {
         }
     }
 
-    Flickable {
+    flick := Flickable {
         width: parent.width;
         height: parent.height;
         viewport-width: parent.width;
@@ -99,7 +103,7 @@ export component SignTxPage inherits Rectangle {
                             spacing: 4px;
 
                             Text {
-                                text: item.name;
+                                text: item.display-name;
                                 color: Theme.palette-foreground;
                                 font-family: Theme.font-primary;
                                 font-size: 17px;
@@ -200,23 +204,26 @@ export component SignTxPage inherits Rectangle {
                     }
                 }
 
-                // OP_RETURN data outputs (e.g. Rosen Bridge / memos)
+                // OP_RETURN data and non-standard script outputs
                 for op in SignTxState.op-returns: Rectangle {
                     border-radius: Theme.radius-md;
-                    background: Theme.palette-surface;
+                    background: op.is-non-standard
+                        ? (Theme.is-dark ? #3b0d0d : #fee2e2)
+                        : Theme.palette-surface;
                     border-width: 1px;
-                    border-color: Theme.color-warning;
+                    border-color: op.is-non-standard ? Theme.palette-danger : Theme.color-warning;
 
                     VerticalLayout {
                         padding: 12px;
                         spacing: 4px;
 
                         Text {
-                            text: "OP_RETURN DATA (" + op.kind-label + " · " + op.byte-len + " B · 0 DCR)";
-                            color: Theme.color-warning;
+                            text: op.header;
+                            color: op.is-non-standard ? Theme.palette-danger : Theme.color-warning;
                             font-family: Theme.font-primary;
                             font-size: 12px;
                             font-weight: Theme.font-weight-bold;
+                            wrap: word-wrap;
                         }
 
                         Text {
@@ -329,7 +336,7 @@ export component SignTxPage inherits Rectangle {
                     }
                 }
 
-                SlideToConfirm {
+                ConfirmSlider {
                     width: 100%;
                     label: "Sign";
                     hint: (SignTxState.fee-warning && !SignTxState.fee-acknowledged)
@@ -399,6 +406,24 @@ export component SignTxPage inherits Rectangle {
                         full-width: true;
                         clicked => {
                             SignTxState.advance-qr-frame();
+                        }
+                    }
+                }
+
+                if SignTxState.save-error != "": Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-danger;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        Text {
+                            text: SignTxState.save-error;
+                            color: Theme.palette-danger;
+                            font-family: Theme.font-primary;
+                            font-size: 14px;
+                            wrap: word-wrap;
                         }
                     }
                 }
@@ -474,6 +499,36 @@ export component SignTxPage inherits Rectangle {
                             font-size: 14px;
                             horizontal-alignment: center;
                             wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if SignTxState.save-error != "": Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-danger;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        Text {
+                            text: SignTxState.save-error;
+                            color: Theme.palette-danger;
+                            font-family: Theme.font-primary;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+
+                        Button {
+                            text: "Retry Save to Airlock / USB";
+                            variant: ButtonVariant.secondary;
+                            size: ControlSize.sm;
+                            full-width: true;
+                            clicked => {
+                                SignTxState.save-signed-to-airlock();
+                            }
                         }
                     }
                 }

@@ -4,13 +4,14 @@
 //!
 //! Derives `m/44'/coin'/account'/0/index` from the cached account `ExtPubKey`
 //! (no private key needed after the session xpub is derived), renders a crisp
-//! QR code, and splits the address into 5-char chunks for easy human check.
+//! compact QR code, and splits the address into 5-char chunks for easy check.
 
 use passport_decred_core::protocol::chunk_address;
-use slint_keyos_platform::slint::{Color, ComponentHandle};
+use slint_keyos_platform::slint::{ComponentHandle, Image};
 use slint_keyos_platform::StoredValue;
 
 use crate::keys::derive_receive_address;
+use crate::qr::render_qr_image;
 use crate::state::AppState;
 use crate::{Navigate, ReceiveState};
 
@@ -22,13 +23,7 @@ pub fn init(state: StoredValue<AppState>) {
         move || {
             {
                 let mut s = state.borrow_mut();
-                let acct = s.active_account();
-                if let Some(a) = s.store.account_mut(acct) {
-                    if a.next_receive_index > 0 {
-                        a.next_receive_index -= 1;
-                    }
-                }
-                s.store.save(&s.fs);
+                s.step_receive_index(-1);
                 s.haptics.click();
             }
             refresh(state);
@@ -39,11 +34,7 @@ pub fn init(state: StoredValue<AppState>) {
         move || {
             {
                 let mut s = state.borrow_mut();
-                let acct = s.active_account();
-                if let Some(a) = s.store.account_mut(acct) {
-                    a.next_receive_index = a.next_receive_index.saturating_add(1);
-                }
-                s.store.save(&s.fs);
+                s.step_receive_index(1);
                 s.haptics.click();
             }
             refresh(state);
@@ -68,11 +59,7 @@ pub fn refresh(state: StoredValue<AppState>) {
         let mut s = state.borrow_mut();
         let net = s.network();
         let acct = s.active_account();
-        let idx = s
-            .store
-            .account(acct)
-            .map(|a| a.next_receive_index)
-            .unwrap_or(0);
+        let idx = s.receive_index(net, acct);
         let path = net.address_path_string(acct, 0, idx);
         let result = s
             .account_xpub(net, acct)
@@ -85,11 +72,7 @@ pub fn refresh(state: StoredValue<AppState>) {
     match res {
         Ok((idx, path, addr)) => {
             let chunks = chunk_address(&addr);
-            let qr = slint_keyos_platform::qrcode::render(
-                addr.as_bytes(),
-                Color::from_rgb_u8(12, 18, 34),
-                Color::from_rgb_u8(255, 255, 255),
-            );
+            let qr = render_qr_image(addr.as_bytes()).unwrap_or_default();
             rs.set_error_message("".into());
             rs.set_address_index(idx as i32);
             rs.set_derivation_path(path.into());
@@ -102,6 +85,12 @@ pub fn refresh(state: StoredValue<AppState>) {
             crate::home::refresh_home(state);
         }
         Err(e) => {
+            rs.set_full_address("".into());
+            rs.set_top_first("".into());
+            rs.set_top_rest("".into());
+            rs.set_bottom_rest("".into());
+            rs.set_bottom_last("".into());
+            rs.set_qr_image(Image::default());
             rs.set_error_message(e.to_string().into());
         }
     }

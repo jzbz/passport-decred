@@ -9,9 +9,9 @@ export struct RecipientRow {
 }
 
 export struct OpReturnRow {
+    header: string,
     display: string,
-    kind-label: string,
-    byte-len: int,
+    is-non-standard: bool,
 }
 
 export struct AccountItem {
@@ -24,6 +24,7 @@ export struct AccountItem {
 
 export struct ExchangeFileItem {
     name: string,
+    display-name: string,
     kind: string,
     size-label: string,
 }
@@ -128,6 +129,7 @@ export global SignTxState {
     in-out property <int> qr-frame-total: 0;
     in-out property <bool> qr-paused: false;
     in-out property <string> saved-filename: "";
+    in-out property <string> save-error: "";
     in-out property <string> error-message: "";
 
     callback pick-file(string);
@@ -148,11 +150,14 @@ export global SignMsgState {
     in-out property <string> bottom-rest: "";
     in-out property <string> bottom-last: "";
     in-out property <string> message-text: "";
+    in-out property <string> message-hex: "";
+    in-out property <int> message-byte-len: 0;
     in-out property <bool> has-warning: false;
     in-out property <string> warning-text: "";
     in-out property <image> signed-qr-image;
     in-out property <string> signature-b64: "";
     in-out property <string> saved-filename: "";
+    in-out property <string> save-error: "";
     in-out property <string> error-message: "";
 
     callback approve-sign();

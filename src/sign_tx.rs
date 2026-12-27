@@ -4,26 +4,28 @@
 //! dispatch (for tx, message, and balance URs), and Airlock/USB file picker.
 
 use anyhow::{anyhow, Result};
-use dcr_rs::airgap::{sign_request, ReviewSummary, SignRequest};
+use dcr_rs::airgap::{sign_request, ReviewSummary};
+use fs::Location;
 use passport_decred_core::protocol::{
-    chunk_address, decode_tx_request_checked, encode_ur_frames, extract_op_returns,
-    fee_is_worrying, format_dcr_atoms, locktime_expiry_warning, UR_TYPE_BALANCE,
-    UR_TYPE_SIGNED_TX, UR_TYPE_SIGN_MESSAGE, UR_TYPE_SIGN_REQUEST,
+    chunk_address, classify_tx_outputs, decode_tx_request_checked, fee_is_worrying,
+    format_dcr_atoms, locktime_expiry_warning, verify_wire_network, ClassifiedTxOutputs,
+    UrFrameStream, UR_TYPE_BALANCE, UR_TYPE_SIGNED_TX, UR_TYPE_SIGN_MESSAGE, UR_TYPE_SIGN_REQUEST,
 };
 use slint_keyos_platform::gui_server_api::navigation::qrscanner::{ScanQrOptions, ScanQrResult};
 use slint_keyos_platform::navigation::open_qr_scanner;
-use slint_keyos_platform::slint::{Color, ComponentHandle, ModelRc, VecModel};
+use slint_keyos_platform::slint::{ComponentHandle, Image, ModelRc, VecModel};
 use slint_keyos_platform::StoredValue;
 
 use crate::keys::load_master_key;
+use crate::qr::render_qr_image;
 use crate::state::{AppState, PendingTx, RequestOrigin};
 use crate::storage::{
     list_exchange_files, read_exchange_file, safe_signed_output_name, write_exchange_file,
     ExchangeKind,
 };
 use crate::{
-    ExchangeFileItem, Navigate, OpReturnRow, RecipientRow, RouteOption, RouteState, SignTxState,
-    TxScreenState,
+    ExchangeFileItem, MsgScreenState, Navigate, OpReturnRow, RecipientRow, RouteOption, RouteState,
+    SignMsgState, SignTxState, TxScreenState,
 };
 
 const SIGNED_QR_FRAGMENT_BYTES: usize = 160;
@@ -59,8 +61,7 @@ pub fn init(state: StoredValue<AppState>) {
     st.on_reject_cancel({
         move || {
             state.borrow_mut().clear_pending_tx();
-            let ui = state.borrow().ui();
-            ui.global::<SignTxState>().set_screen(TxScreenState::Idle);
+            clear_sign_tx_ui(state);
         }
     });
 
@@ -82,7 +83,12 @@ pub fn init(state: StoredValue<AppState>) {
     st.on_save_signed_to_airlock({
         move || {
             if let Err(e) = save_current_signed_tx(state) {
-                show_error(state, &e.to_string());
+                // Keep the already-signed transaction intact and report save error inline
+                // so the user can retry saving or fall back to Show Signed QR.
+                state.borrow().haptics.strong_click();
+                let ui = state.borrow().ui();
+                ui.global::<SignTxState>()
+                    .set_save_error(e.to_string().into());
             }
         }
     });
@@ -90,10 +96,36 @@ pub fn init(state: StoredValue<AppState>) {
     st.on_show_signed_qr({
         move || {
             if let Err(e) = display_current_signed_qr(state) {
-                show_error(state, &e.to_string());
+                state.borrow().haptics.strong_click();
+                let ui = state.borrow().ui();
+                ui.global::<SignTxState>()
+                    .set_save_error(e.to_string().into());
             }
         }
     });
+}
+
+fn clear_sign_tx_ui(state: StoredValue<AppState>) {
+    let ui = state.borrow().ui();
+    let st = ui.global::<SignTxState>();
+    st.set_screen(TxScreenState::Idle);
+    st.set_signing_account("".into());
+    st.set_send_total("".into());
+    st.set_fee_display("".into());
+    st.set_fee_rate("".into());
+    st.set_change_display("".into());
+    st.set_has_change(false);
+    st.set_fee_warning(false);
+    st.set_fee_acknowledged(false);
+    st.set_locktime_warning("".into());
+    st.set_recipients(ModelRc::new(VecModel::default()));
+    st.set_op_returns(ModelRc::new(VecModel::default()));
+    st.set_signed_qr_image(Image::default());
+    st.set_qr_frame_index(0);
+    st.set_qr_frame_total(0);
+    st.set_saved_filename("".into());
+    st.set_save_error("".into());
+    st.set_error_message("".into());
 }
 
 /// Open the KeyOS modal QR scanner and route the decoded payload to tx sign,
@@ -113,6 +145,7 @@ pub fn begin_qr_scan(state: StoredValue<AppState>) -> Result<()> {
         Err(e) => return Err(anyhow!("QR scanner unavailable: {e:?}")),
     };
 
+    reset_for_incoming_scan(state);
     handle_scan_result(state, scan)
 }
 
@@ -122,10 +155,10 @@ pub fn handle_scan_result(state: StoredValue<AppState>, scan: ScanQrResult) -> R
         ScanQrResult::Ur2 { ur_type, data, .. } => match ur_type.to_ascii_lowercase().as_str() {
             UR_TYPE_SIGN_REQUEST => {
                 navigate_to_sign_tx(state);
-                ingest_tx_bytes(state, RequestOrigin::Qr, None, &data)
+                ingest_tx_bytes(state, RequestOrigin::Qr, None, None, &data)
             }
             UR_TYPE_SIGN_MESSAGE => {
-                crate::sign_msg::ingest_msg_bytes(state, RequestOrigin::Qr, None, &data)
+                crate::sign_msg::ingest_msg_bytes(state, RequestOrigin::Qr, None, None, &data)
             }
             UR_TYPE_BALANCE => {
                 let text = String::from_utf8(data)
@@ -159,8 +192,20 @@ pub fn reset_for_incoming_scan(state: StoredValue<AppState>) {
         s.clear_pending_tx();
         s.clear_pending_msg();
     }
+    clear_sign_tx_ui(state);
     let ui = state.borrow().ui();
-    ui.global::<SignTxState>().set_screen(TxScreenState::Idle);
+    let sm = ui.global::<SignMsgState>();
+    sm.set_screen(MsgScreenState::Idle);
+    sm.set_message_text("".into());
+    sm.set_message_hex("".into());
+    sm.set_message_byte_len(0);
+    sm.set_has_warning(false);
+    sm.set_warning_text("".into());
+    sm.set_signed_qr_image(Image::default());
+    sm.set_signature_b64("".into());
+    sm.set_saved_filename("".into());
+    sm.set_save_error("".into());
+    sm.set_error_message("".into());
 }
 
 pub fn open_file_picker(state: StoredValue<AppState>) {
@@ -179,6 +224,7 @@ fn refresh_file_picker(state: StoredValue<AppState>) {
             .iter()
             .map(|f| ExchangeFileItem {
                 name: f.name.clone().into(),
+                display_name: f.display_name.clone().into(),
                 kind: f.kind.label().into(),
                 size_label: f.size_label().into(),
             })
@@ -207,12 +253,20 @@ fn load_picked_file(state: StoredValue<AppState>, name: &str) -> Result<()> {
     };
 
     match entry.kind {
-        ExchangeKind::UnsignedTx => {
-            ingest_tx_bytes(state, RequestOrigin::Airlock, Some(entry.name), &bytes)
-        }
-        ExchangeKind::MessageRequest => {
-            crate::sign_msg::ingest_msg_bytes(state, RequestOrigin::Airlock, Some(entry.name), &bytes)
-        }
+        ExchangeKind::UnsignedTx => ingest_tx_bytes(
+            state,
+            RequestOrigin::Airlock,
+            Some(entry.name),
+            entry.location,
+            &bytes,
+        ),
+        ExchangeKind::MessageRequest => crate::sign_msg::ingest_msg_bytes(
+            state,
+            RequestOrigin::Airlock,
+            Some(entry.name),
+            entry.location,
+            &bytes,
+        ),
         ExchangeKind::Balance => {
             let text = String::from_utf8(bytes)
                 .map_err(|e| anyhow!("Balance file is not valid UTF-8: {e}"))?;
@@ -223,22 +277,33 @@ fn load_picked_file(state: StoredValue<AppState>, name: &str) -> Result<()> {
     }
 }
 
-/// Trustless decode, funding-tx verification, ownership proof, and UI review
-/// rendering for a `dcr-rs` v3 unsigned transaction package.
+/// Trustless decode, wire-network verification, funding-tx verification,
+/// ownership proof, exhaustive output classification, and UI review rendering
+/// for a `dcr-rs` v3 unsigned transaction package.
 pub fn ingest_tx_bytes(
     state: StoredValue<AppState>,
     origin: RequestOrigin,
     source_name: Option<String>,
+    source_location: Option<Location>,
     bytes: &[u8],
 ) -> Result<()> {
-    let req: SignRequest = decode_tx_request_checked(bytes).map_err(|e| anyhow!("{e}"))?;
-    req.validate().map_err(|e| anyhow!("REFUSED: {e}"))?;
+    let decoded = decode_tx_request_checked(bytes).map_err(|e| anyhow!("{e}"))?;
+    let req = decoded.req;
+    let n_in = req.inputs.len();
+    let n_out = req.outputs.len();
 
-    let (summary, account_label, op_returns) = {
+    let (summary, classified, account_label) = {
         let mut s = state.borrow_mut();
         let net = s.network();
+        verify_wire_network(decoded.wire_network, net).map_err(|e| anyhow!("REFUSED: {e}"))?;
+
+        // Exhaustive output check (refuses >0-DCR OP_RETURN burns, enforces
+        // device-side output/input bounds, surfaces all non-standard scripts).
+        let classified = classify_tx_outputs(&req, net).map_err(|e| anyhow!("REFUSED: {e}"))?;
+
+        // Derive account xpub without polluting xpub_cache on untrusted req.account.
         let xpub = s
-            .account_xpub(net, req.account)
+            .derive_for_untrusted_account(net, req.account)
             .map_err(|e| anyhow!("Seed error: {e}"))?;
 
         if let Some(fp) = req.account_fp {
@@ -250,38 +315,41 @@ pub fn ingest_tx_bytes(
             }
         }
 
-        // Anti-tamper check at review time: every input prev_script must
-        // re-derive from our device account key.
-        req.check_owned_inputs(&s.secp, &xpub)
-            .map_err(|e| anyhow!("REFUSED: {e}"))?;
-
-        // Trustless classification: re-derive change ownership and verify all
-        // input amounts against funding-tx prefixes.
+        // Single consolidated trustless check: `review_owned` calls validate(),
+        // check_account_fp(), prove_owned_inputs(), and prove_change_outputs().
         let summary = req
             .review_owned(&s.secp, &xpub)
             .map_err(|e| anyhow!("REFUSED: {e}"))?;
 
-        let account_label = s.store.account_name(req.account);
-        let op_returns = extract_op_returns(&req);
+        // Only cache xpub after ownership is cryptographically proven, and only
+        // for known accounts or within the bounded cache cap.
+        if s.store.account(req.account).is_some() {
+            s.insert_cached_xpub(net, req.account, xpub);
+        }
+
+        let needs_fee_ack = fee_is_worrying(summary.fee, &summary.recipients);
+        let account_label = format!("{} (#{})", s.store.account_name(req.account), req.account);
 
         s.clear_pending_tx();
         s.pending_tx = Some(PendingTx {
             origin,
             source_name,
-            raw_cbor: bytes.to_vec(),
+            source_location,
+            req,
+            needs_fee_ack,
         });
         s.haptics.click();
-        (summary, account_label, op_returns)
+        (summary, classified, account_label)
     };
 
     render_review(
         state,
         &summary,
+        &classified,
         &account_label,
         origin,
-        req.inputs.len(),
-        req.outputs.len(),
-        &op_returns,
+        n_in,
+        n_out,
     );
     navigate_to_sign_tx(state);
     Ok(())
@@ -290,29 +358,20 @@ pub fn ingest_tx_bytes(
 fn render_review(
     state: StoredValue<AppState>,
     summary: &ReviewSummary,
+    classified: &ClassifiedTxOutputs,
     account_label: &str,
     origin: RequestOrigin,
     n_in: usize,
     n_out: usize,
-    op_returns: &[passport_decred_core::protocol::OpReturnView],
 ) {
     let ui = state.borrow().ui();
     let st = ui.global::<SignTxState>();
 
-    // Exclude 0-DCR OP_RETURN entries from the recipient card list (shown in
-    // their own dedicated OP_RETURN warning card below).
-    let non_op_recipients: Vec<(String, i64)> = summary
-        .recipients
-        .iter()
-        .filter(|(addr, amt)| !(*amt == 0 && addr.starts_with("<")))
-        .cloned()
-        .collect();
-
-    let send_total: i64 = summary.recipients.iter().map(|(_, amt)| *amt).sum();
     let change_total: i64 = summary.change.iter().map(|(_, amt)| *amt).sum();
     let worrying = fee_is_worrying(summary.fee, &summary.recipients);
 
-    let recip_rows: Vec<RecipientRow> = non_op_recipients
+    let recip_rows: Vec<RecipientRow> = classified
+        .recipients
         .iter()
         .map(|(addr, amt)| {
             let c = chunk_address(addr);
@@ -326,12 +385,13 @@ fn render_review(
         })
         .collect();
 
-    let op_rows: Vec<OpReturnRow> = op_returns
+    let op_rows: Vec<OpReturnRow> = classified
+        .data_and_script_outputs
         .iter()
         .map(|op| OpReturnRow {
+            header: op.header.clone().into(),
             display: op.display.clone().into(),
-            kind_label: if op.is_utf8 { "UTF-8" } else { "HEX" }.into(),
-            byte_len: op.byte_len as i32,
+            is_non_standard: op.is_non_standard,
         })
         .collect();
 
@@ -344,7 +404,7 @@ fn render_review(
 
     st.set_origin_label(origin.label().into());
     st.set_signing_account(account_label.into());
-    st.set_send_total(format_dcr_atoms(send_total).into());
+    st.set_send_total(format_dcr_atoms(classified.send_total).into());
     st.set_fee_display(format_dcr_atoms(summary.fee).into());
     st.set_fee_rate(format!("≈ {rate} atoms/B (est.)").into());
     st.set_has_change(!summary.change.is_empty());
@@ -360,94 +420,105 @@ fn render_review(
     st.set_output_count(n_out as i32);
     st.set_recipients(ModelRc::new(VecModel::from(recip_rows)));
     st.set_op_returns(ModelRc::new(VecModel::from(op_rows)));
+    st.set_save_error("".into());
     st.set_screen(TxScreenState::Review);
 }
 
 fn approve_and_sign(state: StoredValue<AppState>) -> Result<()> {
-    let (origin, source_name, raw_cbor) = {
+    // Defense-in-depth: re-check high-fee acknowledgement gate independent of
+    // UI slider disabled state without repeating CBOR decode or review_owned.
+    let needs_ack = {
         let s = state.borrow();
         let pending = s
             .pending_tx
             .as_ref()
             .ok_or_else(|| anyhow!("No transaction awaiting signature"))?;
+        pending.needs_fee_ack
+    };
+    if needs_ack
+        && !state
+            .borrow()
+            .ui()
+            .global::<SignTxState>()
+            .get_fee_acknowledged()
+    {
+        return Err(anyhow!("REFUSED: High-fee warning was not acknowledged"));
+    }
+
+    // Consume the pending request, sign once via dcr-rs (which independently
+    // re-validates and checks every prev_script and change output), and drop
+    // the master private key immediately.
+    let (origin, source_name, source_location, signed_bytes) = {
+        let mut s = state.borrow_mut();
+        let pending = s
+            .pending_tx
+            .take()
+            .ok_or_else(|| anyhow!("No transaction awaiting signature"))?;
+        let signed_bytes = {
+            let master = load_master_key(&s.security, s.passphrase(), s.network())
+                .map_err(|e| anyhow!("Seed error: {e}"))?;
+            sign_request(&s.secp, &master, &pending.req).map_err(|e| anyhow!("Signing failed: {e}"))?
+        };
         (
             pending.origin,
-            pending.source_name.clone(),
-            pending.raw_cbor.clone(),
+            pending.source_name,
+            pending.source_location,
+            signed_bytes,
         )
     };
 
-    let req = decode_tx_request_checked(&raw_cbor).map_err(|e| anyhow!("{e}"))?;
-
-    // Defense-in-depth: re-verify review and high-fee acknowledgement gate
-    // independent of UI button disabled state.
     {
         let mut s = state.borrow_mut();
-        let net = s.network();
-        let xpub = s
-            .account_xpub(net, req.account)
-            .map_err(|e| anyhow!("Seed error: {e}"))?;
-        let summary = req
-            .review_owned(&s.secp, &xpub)
-            .map_err(|e| anyhow!("REFUSED: {e}"))?;
-        let needs_ack = fee_is_worrying(summary.fee, &summary.recipients);
-        drop(s);
-        if needs_ack && !state.borrow().ui().global::<SignTxState>().get_fee_acknowledged() {
-            return Err(anyhow!("REFUSED: High-fee warning was not acknowledged"));
-        }
-    }
-
-    // Load master key once, sign via dcr-rs (which re-validates and checks
-    // every prev_script), and immediately drop/zeroize master key.
-    let signed_bytes = {
-        let s = state.borrow();
-        let master = load_master_key(&s.security, s.passphrase(), s.network())
-            .map_err(|e| anyhow!("Seed error: {e}"))?;
-        sign_request(&s.secp, &master, &req).map_err(|e| anyhow!("Signing failed: {e}"))?
-    };
-
-    {
-        let mut s = state.borrow_mut();
-        s.pending_tx = None;
         s.signed_tx_bytes = Some(signed_bytes);
         s.signed_tx_source_name = source_name;
+        s.signed_tx_location = source_location;
+        s.signed_tx_ur_stream = None;
         s.haptics.double_click();
     }
 
     match origin {
         RequestOrigin::Qr => display_current_signed_qr(state),
-        RequestOrigin::Airlock => save_current_signed_tx(state),
+        RequestOrigin::Airlock => {
+            if let Err(e) = save_current_signed_tx(state) {
+                // Airlock/USB save failed after signing: do NOT discard the signed tx.
+                // Show SignedFile screen with inline error + Retry + Show Signed QR.
+                state.borrow().haptics.strong_click();
+                let ui = state.borrow().ui();
+                let st = ui.global::<SignTxState>();
+                st.set_saved_filename("Not yet saved".into());
+                st.set_save_error(e.to_string().into());
+                st.set_screen(TxScreenState::SignedFile);
+            }
+            Ok(())
+        }
     }
 }
 
 fn display_current_signed_qr(state: StoredValue<AppState>) -> Result<()> {
-    let frames = {
+    let (frame, idx, total) = {
         let mut s = state.borrow_mut();
         let bytes = s
             .signed_tx_bytes
             .as_deref()
             .ok_or_else(|| anyhow!("No signed transaction available"))?;
-        let frames = encode_ur_frames(UR_TYPE_SIGNED_TX, bytes, SIGNED_QR_FRAGMENT_BYTES);
-        s.signed_tx_qr_frames = frames.clone();
-        s.signed_tx_qr_cursor = 0;
-        frames
+        let mut stream = UrFrameStream::new(UR_TYPE_SIGNED_TX, bytes, SIGNED_QR_FRAGMENT_BYTES);
+        let first = stream
+            .next_frame(bytes)
+            .ok_or_else(|| anyhow!("Failed to encode signed transaction QR"))?;
+        s.signed_tx_ur_stream = Some(stream);
+        first
     };
 
-    let first = frames
-        .first()
-        .ok_or_else(|| anyhow!("Failed to encode signed transaction QR"))?;
-    let qr = slint_keyos_platform::qrcode::render(
-        first.as_bytes(),
-        Color::from_rgb_u8(12, 18, 34),
-        Color::from_rgb_u8(255, 255, 255),
-    );
+    let qr = render_qr_image(frame.as_bytes())
+        .ok_or_else(|| anyhow!("Failed to render signed transaction QR"))?;
 
     let ui = state.borrow().ui();
     let st = ui.global::<SignTxState>();
     st.set_signed_qr_image(qr);
-    st.set_qr_frame_index(0);
-    st.set_qr_frame_total(frames.len() as i32);
+    st.set_qr_frame_index(idx as i32);
+    st.set_qr_frame_total(total as i32);
     st.set_qr_paused(false);
+    st.set_save_error("".into());
     st.set_screen(TxScreenState::SignedQr);
     Ok(())
 }
@@ -455,24 +526,31 @@ fn display_current_signed_qr(state: StoredValue<AppState>) -> Result<()> {
 fn advance_signed_qr(state: StoredValue<AppState>) {
     let (ui, frame, idx, total) = {
         let mut s = state.borrow_mut();
-        let total = s.signed_tx_qr_frames.len();
-        if total <= 1 {
+        let AppState {
+            signed_tx_bytes,
+            signed_tx_ur_stream,
+            ..
+        } = &mut *s;
+        let (Some(bytes), Some(stream)) = (
+            signed_tx_bytes.as_deref(),
+            signed_tx_ur_stream.as_mut(),
+        ) else {
+            return;
+        };
+        if !stream.is_multipart() {
             return;
         }
-        s.signed_tx_qr_cursor = (s.signed_tx_qr_cursor + 1) % total;
-        let idx = s.signed_tx_qr_cursor;
-        let frame = s.signed_tx_qr_frames[idx].clone();
+        let Some((frame, idx, total)) = stream.next_frame(bytes) else {
+            return;
+        };
         (s.ui(), frame, idx, total)
     };
-    let qr = slint_keyos_platform::qrcode::render(
-        frame.as_bytes(),
-        Color::from_rgb_u8(12, 18, 34),
-        Color::from_rgb_u8(255, 255, 255),
-    );
-    let st = ui.global::<SignTxState>();
-    st.set_signed_qr_image(qr);
-    st.set_qr_frame_index(idx as i32);
-    st.set_qr_frame_total(total as i32);
+    if let Some(qr) = render_qr_image(frame.as_bytes()) {
+        let st = ui.global::<SignTxState>();
+        st.set_signed_qr_image(qr);
+        st.set_qr_frame_index(idx as i32);
+        st.set_qr_frame_total(total as i32);
+    }
 }
 
 fn save_current_signed_tx(state: StoredValue<AppState>) -> Result<()> {
@@ -483,11 +561,12 @@ fn save_current_signed_tx(state: StoredValue<AppState>) -> Result<()> {
             .as_deref()
             .ok_or_else(|| anyhow!("No signed transaction available"))?;
         let out_name = safe_signed_output_name(s.signed_tx_source_name.as_deref(), ".dcrtx");
-        let saved = write_exchange_file(&s.fs, &out_name, bytes)?;
+        let saved = write_exchange_file(&s.fs, &out_name, s.signed_tx_location, bytes)?;
         (s.ui(), saved)
     };
     let st = ui.global::<SignTxState>();
     st.set_saved_filename(saved_path.into());
+    st.set_save_error("".into());
     st.set_screen(TxScreenState::SignedFile);
     Ok(())
 }

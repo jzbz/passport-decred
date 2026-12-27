@@ -18,6 +18,7 @@ mod home;
 mod keys;
 mod pair;
 mod passphrase;
+mod qr;
 mod receive;
 mod sign_msg;
 mod sign_tx;
@@ -49,7 +50,11 @@ fn app_main(cx: AppContext, ui: AppWindow) {
     sign_msg::init(state);
     accounts::init(state);
     passphrase::init(state);
-    balance::init(state);
+
+    // Note: Do NOT probe Airlock/USB in app_main before ui.run(), because
+    // GetAirlockReadAccess/GetUsbReadAccess are grantOnFirstUse modals that
+    // deadlock if invoked before the GUI event loop is pumping. Balance files
+    // are loaded on user action via Airlock Files or QR scan.
 
     // Universal-scan handoff from the KeyOS launcher QR scanner.
     cx.set_input_handler({

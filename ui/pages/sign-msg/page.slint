@@ -2,15 +2,19 @@
 
 import { Theme, UISize, ControlSize, ButtonVariant } from "@ui/theme.slint";
 import { Button } from "@ui/button.slint";
-import { SlideToConfirm } from "@ui/slide_to_confirm.slint";
 import { Navigate } from "../../gen/navigate.slint";
 import { SignMsgState, MsgScreenState } from "../../state.slint";
-import { PageHeader, AddressChunkCard, QrDisplayBox } from "../../widgets.slint";
+import { PageHeader, AddressChunkCard, QrDisplayBox, ConfirmSlider } from "../../widgets.slint";
 
 export component SignMsgPage inherits Rectangle {
     background: Theme.palette-background;
 
-    Flickable {
+    private property <MsgScreenState> watched-screen: SignMsgState.screen;
+    changed watched-screen => {
+        flick.viewport-y = 0px;
+    }
+
+    flick := Flickable {
         width: parent.width;
         height: parent.height;
         viewport-width: parent.width;
@@ -74,7 +78,7 @@ export component SignMsgPage inherits Rectangle {
                         spacing: 6px;
 
                         Text {
-                            text: "MESSAGE";
+                            text: "MESSAGE (" + SignMsgState.message-byte-len + " B)";
                             color: Theme.palette-muted;
                             font-family: Theme.font-primary;
                             font-size: 12px;
@@ -88,10 +92,31 @@ export component SignMsgPage inherits Rectangle {
                             font-size: 17px;
                             wrap: word-wrap;
                         }
+
+                        if SignMsgState.message-hex != "": VerticalLayout {
+                            spacing: 4px;
+                            padding-top: 6px;
+
+                            Text {
+                                text: "RAW UTF-8 HEX";
+                                color: Theme.color-warning;
+                                font-family: Theme.font-primary;
+                                font-size: 11px;
+                                font-weight: Theme.font-weight-bold;
+                            }
+
+                            Text {
+                                text: SignMsgState.message-hex;
+                                color: Theme.palette-muted;
+                                font-family: Theme.font-primary;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
                     }
                 }
 
-                SlideToConfirm {
+                ConfirmSlider {
                     width: 100%;
                     label: "Sign";
                     hint: "Slide to Sign Message";
@@ -156,6 +181,24 @@ export component SignMsgPage inherits Rectangle {
                             color: Theme.palette-foreground;
                             font-family: Theme.font-primary;
                             font-size: 13px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                if SignMsgState.save-error != "": Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-danger;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        Text {
+                            text: SignMsgState.save-error;
+                            color: Theme.palette-danger;
+                            font-family: Theme.font-primary;
+                            font-size: 14px;
                             wrap: word-wrap;
                         }
                     }
@@ -234,6 +277,36 @@ export component SignMsgPage inherits Rectangle {
                     }
                 }
 
+                if SignMsgState.save-error != "": Rectangle {
+                    border-radius: Theme.radius-md;
+                    background: Theme.palette-surface;
+                    border-width: 1px;
+                    border-color: Theme.palette-danger;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        Text {
+                            text: SignMsgState.save-error;
+                            color: Theme.palette-danger;
+                            font-family: Theme.font-primary;
+                            font-size: 14px;
+                            wrap: word-wrap;
+                        }
+
+                        Button {
+                            text: "Retry Save to Airlock / USB";
+                            variant: ButtonVariant.secondary;
+                            size: ControlSize.sm;
+                            full-width: true;
+                            clicked => {
+                                SignMsgState.save-signed-to-airlock();
+                            }
+                        }
+                    }
+                }
+
                 Button {
                     text: "Show Signature QR";
                     variant: ButtonVariant.secondary;
@@ -271,13 +344,19 @@ export component SignMsgPage inherits Rectangle {
                     border-radius: Theme.radius-md;
                     background: Theme.palette-surface;
                     border-width: 1px;
-                    border-color: Theme.palette-danger;
+                    border-color: SignMsgState.screen == MsgScreenState.error
+                        ? Theme.palette-danger
+                        : Theme.palette-border;
 
                     VerticalLayout {
                         padding: 16px;
                         Text {
-                            text: SignMsgState.error-message;
-                            color: Theme.palette-danger;
+                            text: SignMsgState.screen == MsgScreenState.error
+                                ? SignMsgState.error-message
+                                : "Scan a Decred message QR or open a .dcrmsg file from Airlock.";
+                            color: SignMsgState.screen == MsgScreenState.error
+                                ? Theme.palette-danger
+                                : Theme.palette-foreground;
                             font-family: Theme.font-primary;
                             font-size: 16px;
                             wrap: word-wrap;

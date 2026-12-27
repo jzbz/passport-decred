@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: ISC
 
-//! Multi-account management and batch `.dcracct` export to Airlock.
+//! Multi-account management and batch `.dcracct` export to Airlock / USB.
 
 use passport_decred_core::protocol::{
     format_fingerprint, AccountExportItem, AccountExportPackage,
@@ -22,8 +22,7 @@ pub fn init(state: StoredValue<AppState>) {
             if let Ok(acct_idx) = u32::try_from(idx) {
                 {
                     let mut s = state.borrow_mut();
-                    s.store.active_account = acct_idx;
-                    s.store.save(&s.fs);
+                    s.set_active_account(acct_idx);
                     s.haptics.click();
                 }
                 refresh(state);
@@ -36,16 +35,23 @@ pub fn init(state: StoredValue<AppState>) {
         move |raw_name| {
             let res = {
                 let mut s = state.borrow_mut();
-                match s.store.add_account(raw_name.as_str()) {
-                    Ok(new_idx) => {
-                        s.store.active_account = new_idx;
-                        s.store.save(&s.fs);
-                        s.haptics.double_click();
-                        Ok(new_idx)
-                    }
-                    Err(e) => {
-                        s.haptics.strong_click();
-                        Err(e)
+                if s.is_passphrase_active() {
+                    s.haptics.strong_click();
+                    Err(anyhow::anyhow!(
+                        "Exit hidden wallet to add persistent accounts"
+                    ))
+                } else {
+                    match s.store.add_account(raw_name.as_str()) {
+                        Ok(new_idx) => {
+                            s.store.active_account = new_idx;
+                            s.save_store();
+                            s.haptics.double_click();
+                            Ok(new_idx)
+                        }
+                        Err(e) => {
+                            s.haptics.strong_click();
+                            Err(e)
+                        }
                     }
                 }
             };
@@ -117,41 +123,60 @@ fn export_all_accounts(state: StoredValue<AppState>) -> anyhow::Result<()> {
         let mut s = state.borrow_mut();
         let net = s.network();
         let pass_active = s.is_passphrase_active();
-        // Load master key once to derive every named account in a single SE call.
+        // Load master key once to derive every named account in a single SE call,
+        // populating xpub_cache so subsequent Receive/Pair views avoid re-derivation.
         let master = load_master_key(&s.security, s.passphrase(), net)?;
-        let mut items = Vec::with_capacity(s.store.accounts.len());
+        let account_list: Vec<(u32, String)> = s
+            .store
+            .accounts
+            .iter()
+            .map(|a| (a.index, a.name.clone()))
+            .collect();
+        let mut items = Vec::with_capacity(account_list.len());
         let mut fp_updates = Vec::new();
-        for a in &s.store.accounts {
-            let acct_priv = master.account_key(&s.secp, a.index)?;
+        let mut xpub_updates = Vec::with_capacity(account_list.len());
+        for (idx, name) in account_list {
+            let acct_priv = master.account_key(&s.secp, idx)?;
             let xpub = acct_priv.neuter(&s.secp);
             let fp = format_fingerprint(xpub.fingerprint());
+            xpub_updates.push((idx, xpub));
             if !pass_active {
-                fp_updates.push((a.index, fp.clone()));
+                fp_updates.push((idx, fp.clone()));
             }
             items.push(AccountExportItem {
-                index: a.index,
-                name: a.name.clone(),
-                path: net.account_path_string(a.index),
+                index: idx,
+                name,
+                path: net.account_path_string(idx),
                 xpub: xpub.to_base58(),
                 fingerprint: fp,
             });
         }
         drop(master);
 
+        for (idx, xpub) in xpub_updates {
+            s.insert_cached_xpub(net, idx, xpub);
+        }
+
         if !fp_updates.is_empty() {
+            let mut changed = false;
             for (idx, fp) in fp_updates {
                 if let Some(acct) = s.store.account_mut(idx) {
-                    acct.set_fingerprint_for(net, fp);
+                    if acct.fingerprint_for(net) != Some(fp.as_str()) {
+                        acct.set_fingerprint_for(net, fp);
+                        changed = true;
+                    }
                 }
             }
-            s.store.save(&s.fs);
+            if changed {
+                s.save_store();
+            }
         }
 
         let count = items.len();
         let pkg = AccountExportPackage::new(net, pass_active, items);
         let json = pkg.to_json_pretty()?;
         let filename = format!("passport-decred-{}-accounts.dcracct", net.wire_name());
-        let saved = write_exchange_file(&s.fs, &filename, json.as_bytes())?;
+        let saved = write_exchange_file(&s.fs, &filename, None, json.as_bytes())?;
         s.haptics.double_click();
         (s.ui(), saved, count)
     };

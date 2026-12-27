@@ -3,11 +3,11 @@
 //! Home dashboard wiring: network toggle, QR scan entry, Airlock picker entry,
 //! and navigation to Receive, Pair, Accounts, and Passphrase screens.
 
-use passport_decred_core::protocol::WalletNetwork;
 use slint_keyos_platform::slint::ComponentHandle;
 use slint_keyos_platform::StoredValue;
 
 use crate::state::AppState;
+use crate::storage::PersistedStore;
 use crate::{Navigate, WalletState};
 
 pub fn init(state: StoredValue<AppState>) {
@@ -20,11 +20,7 @@ pub fn init(state: StoredValue<AppState>) {
         move || {
             {
                 let mut s = state.borrow_mut();
-                s.store.network = match s.store.network {
-                    WalletNetwork::Mainnet => WalletNetwork::Testnet3,
-                    WalletNetwork::Testnet3 => WalletNetwork::Mainnet,
-                };
-                s.store.save(&s.fs);
+                s.toggle_network();
                 s.haptics.click();
             }
             refresh_home(state);
@@ -81,6 +77,7 @@ pub fn init(state: StoredValue<AppState>) {
             {
                 let mut s = state.borrow_mut();
                 s.clear_passphrase();
+                s.scrub_ui_globals();
                 s.haptics.click();
             }
             refresh_home(state);
@@ -101,25 +98,44 @@ pub fn refresh_home(state: StoredValue<AppState>) {
         let acct_path = net.account_path_string(acct_idx);
         let fp = s.cached_fingerprint(net, acct_idx).unwrap_or_default();
         let pass_active = s.is_passphrase_active();
-        let bal_key = crate::storage::PersistedStore::balance_key(
-            net,
-            if fp.is_empty() { None } else { Some(fp.as_str()) },
-        );
-        let bal = s
-            .store
-            .balances
-            .get(&bal_key)
-            .or_else(|| {
-                if !pass_active {
+
+        let bal = if pass_active {
+            // Hidden-wallet balances live strictly in RAM; never read standard AppData balances.
+            if fp.is_empty() {
+                None
+            } else {
+                let key = PersistedStore::balance_key(net, Some(fp.as_str()));
+                s.session_balances.get(&key).cloned()
+            }
+        } else {
+            let exact = if fp.is_empty() {
+                None
+            } else {
+                let key = PersistedStore::balance_key(net, Some(fp.as_str()));
+                s.store.balances.get(&key).cloned()
+            };
+            // Only fall back to the untagged network default balance on standard Account #0.
+            exact.or_else(|| {
+                if acct_idx == 0 {
                     s.store
                         .balances
-                        .get(&crate::storage::PersistedStore::balance_key(net, None))
+                        .get(&PersistedStore::balance_key(net, None))
+                        .cloned()
                 } else {
                     None
                 }
             })
-            .cloned();
-        (s.ui(), net, acct_idx, acct_name, acct_path, fp, pass_active, bal)
+        };
+        (
+            s.ui(),
+            net,
+            acct_idx,
+            acct_name,
+            acct_path,
+            fp,
+            pass_active,
+            bal,
+        )
     };
 
     let ws = ui.global::<WalletState>();

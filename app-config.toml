@@ -21,8 +21,7 @@ support-url = "https://decred.org"
 
 [permissions]
 template = ["gui-app", "fs-generic", "navigable"]
-"os/security" = ["GetAppSeed", "GetDeviceId", "GetOsVersionInfo"]
-"os/settings" = ["GetDeviceName", "GetLocale", "GetPrimeColor", "GetAirlockMode"]
+"os/security" = ["GetAppSeed"]
 "os/haptics" = ["Vibrate"]
 "os/fs" = [
     "GetAirlockReadAccess",

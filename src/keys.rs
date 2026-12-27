@@ -4,9 +4,14 @@
 //!
 //! Third-party apps on stock KeyOS 1.4+ do not access the raw device master
 //! seed (`GetSeed`). Instead, `os/security::GetAppSeed` derives a deterministic
-//! 32-byte app-scoped seed inside the secure element:
+//! 32-byte app-scoped seed inside the secure element. In KeyOS 1.4.x, this is
+//! computed as:
 //!
 //!   `app_seed = HMAC-SHA256(key = APP_ID_BYTES, msg = master_seed_entropy)`
+//!
+//! Note: per Foundation's KeyOS SDK guide, this derivation formula reflects
+//! current KeyOS 1.4.x behavior rather than a formally committed public API;
+//! verify across major KeyOS firmware upgrades if relying on external recovery.
 //!
 //! We treat `app_seed` as 256-bit BIP-39 entropy and expand it (with an
 //! optional session-only BIP-39 passphrase) through `dcr-rs`, which uses dcrd's

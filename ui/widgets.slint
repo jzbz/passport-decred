@@ -177,3 +177,106 @@ export component QrDisplayBox inherits Rectangle {
         image-rendering: pixelated;
     }
 }
+
+/// Hardened slide-to-confirm control for hardware signing gates.
+///
+/// Unlike the stock SDK `SlideToConfirm`, a cancelled pointer gesture
+/// (`PointerEventKind.cancel` from scroll takeover, palm rejection, or OS
+/// interruption) ALWAYS aborts and snaps back to 0px rather than firing
+/// `activated()`. Only an explicit `PointerEventKind.up` at >= 85% drag confirms.
+export component ConfirmSlider inherits Rectangle {
+    in property <string> label: "Sign";
+    in property <string> hint: "Slide to Sign";
+    in property <string> confirmed-label: "Signed";
+    in property <bool> disabled: false;
+    in-out property <bool> confirmed: false;
+    callback activated();
+
+    private property <length> inset: 4px;
+    private property <length> thumb-width: 96px;
+    private property <length> max-offset: max(0px, self.width - self.thumb-width - self.inset * 2);
+    private property <length> drag-offset: 0px;
+
+    height: 60px;
+    border-radius: 30px;
+    background: root.confirmed
+        ? Theme.color-success
+        : (root.disabled ? Theme.palette-surface : (Theme.is-dark ? #162344 : #dbeafe));
+    border-width: 1px;
+    border-color: root.confirmed
+        ? Theme.color-success
+        : (root.disabled ? Theme.palette-border : Theme.palette-primary);
+    clip: true;
+
+    changed confirmed => {
+        if (!root.confirmed) {
+            root.drag-offset = 0px;
+        }
+    }
+
+    Text {
+        x: (parent.width - self.preferred-width) / 2;
+        y: (parent.height - self.preferred-height) / 2;
+        text: root.confirmed ? root.confirmed-label : root.hint;
+        color: root.confirmed
+            ? #ffffff
+            : (root.disabled ? Theme.palette-muted : Theme.palette-foreground);
+        font-family: Theme.font-primary;
+        font-size: 14px;
+        font-weight: Theme.font-weight-semibold;
+    }
+
+    Rectangle {
+        x: root.inset + (root.confirmed ? root.max-offset : root.drag-offset);
+        y: root.inset;
+        width: root.thumb-width;
+        height: parent.height - root.inset * 2;
+        border-radius: (parent.height - root.inset * 2) / 2;
+        background: root.disabled
+            ? Theme.palette-border
+            : (root.confirmed ? #ffffff : Theme.palette-primary);
+
+        animate x { duration: 120ms; }
+
+        Text {
+            x: 0px;
+            y: 0px;
+            width: parent.width;
+            height: parent.height;
+            text: root.confirmed ? "✓" : (root.label + " ›");
+            color: root.confirmed ? Theme.color-success : #ffffff;
+            font-family: Theme.font-primary;
+            font-size: 15px;
+            font-weight: Theme.font-weight-bold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    TouchArea {
+        width: parent.width;
+        height: parent.height;
+        enabled: !root.disabled && !root.confirmed;
+
+        moved => {
+            if (self.pressed) {
+                root.drag-offset = clamp(self.mouse-x - self.pressed-x, 0px, root.max-offset);
+            }
+        }
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.cancel) {
+                // Explicitly abort on cancelled gestures — never authorize signing.
+                root.drag-offset = 0px;
+            } else if (event.kind == PointerEventKind.up) {
+                if (root.max-offset > 0px && root.drag-offset >= root.max-offset * 0.85) {
+                    root.confirmed = true;
+                    root.drag-offset = root.max-offset;
+                    root.activated();
+                } else {
+                    root.drag-offset = 0px;
+                }
+            }
+        }
+    }
+}

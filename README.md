@@ -12,15 +12,19 @@ and Airlock / USB files.
   SDK application (`app_ui2!`, `@ui` widgets, least-privilege third-party
   permissions) — no custom KeyOS firmware fork required.
 - **Deterministic key derivation (`GetAppSeed`):** Uses KeyOS's hardware-backed
-  `os/security::GetAppSeed` (`HMAC-SHA256(key = APP_ID, msg = master_entropy)`),
-  treated as 256-bit BIP-39 entropy with optional session-only BIP-39
-  passphrases, derived via [`dcr-rs`](https://crates.io/crates/dcr-rs) with
-  dcrd-compatible hardened BIP-32 (`m/44'/42'/account'` on Mainnet,
-  `m/44'/1'/account'` on Testnet3).
+  `os/security::GetAppSeed` (in KeyOS 1.4.x computed as
+  `HMAC-SHA256(key = APP_ID, msg = master_entropy)`), treated as 256-bit
+  BIP-39 entropy with optional session-only BIP-39 passphrases, derived via
+  [`dcr-rs`](https://crates.io/crates/dcr-rs) with dcrd-compatible hardened
+  BIP-32 (`m/44'/42'/account'` on Mainnet, `m/44'/1'/account'` on Testnet3).
   - **Backup & Recovery:** Backing up your Passport Prime master seed (or Magic
-    Backup) deterministically backs up your Decred keys. Decred Koban includes
-    a matching **Recover from Passport Prime Master Seed** option to recover
-    funds directly from the Passport master seed without the device.
+    Backup) deterministically backs up your Decred keys on KeyOS 1.4.x. Decred
+    Koban includes a matching **Recover from Passport Prime Master Seed** option
+    implementing the KeyOS 1.4.x `HMAC-SHA256` formula. Note that per
+    Foundation's KeyOS SDK guide, this `GetAppSeed` formula reflects current
+    KeyOS 1.4.x behavior rather than a formally committed public API — verify
+    compatibility across major KeyOS firmware upgrades if relying on external
+    recovery.
 - **Mainnet & Testnet3:** Switch cleanly between Mainnet and Testnet3 (with a
   persistent amber warning banner whenever Testnet3 is active).
 - **Trustless transaction signing (`dcr-rs` airgap v3):**
@@ -30,9 +34,14 @@ and Airlock / USB files.
   - Re-derives every input key and every change output from the device's own
     account key (`ScriptMismatch` refuses tampered packages).
   - Displays per-recipient 5-character address verification groups, `OP_RETURN`
-    data outputs (UTF-8 or hex), verified change, network fee with high-fee
-    acknowledgment gate, and lock-time/expiry notices.
-  - Requires `SlideToConfirm` before touching the secure element.
+    data outputs (printable ASCII or hex, refusing `>0` DCR coin burns),
+    explicit warnings for any non-standard script outputs, verified change,
+    network fee with high-fee acknowledgment gate, and lock-time/expiry notices.
+  - Requires explicit slide-to-confirm release (aborting cancelled gestures)
+    before deriving signing private keys or producing any transaction/message
+    signature. (Neutered account public keys are derived earlier via
+    `GetAppSeed` for review, receive, pairing, and passphrase fingerprint
+    preview.)
 - **Air-gapped message signing:** Signs Decred messages (`dcr-sign-message` ->
   `dcr-signature`, 65-byte compact recoverable ECDSA over BLAKE-256,
   compatible with `dcrd`, `dcrwallet`, Decrediton, and Decred Koban).
@@ -74,9 +83,10 @@ foundation preview ui/app.slint
 # Run in the hosted KeyOS simulator
 foundation sim
 
-# Build & sign for Passport Prime hardware (requires a publisher cert)
-foundation build --release
-foundation pack --release
+# Build & sign for Passport Prime hardware (requires a publisher cert;
+# CC_armv7a_unknown_xous_elf is needed by secp256k1-sys's C cross-build)
+CC_armv7a_unknown_xous_elf=arm-none-eabi-gcc foundation build --release
+CC_armv7a_unknown_xous_elf=arm-none-eabi-gcc foundation pack --release
 ```
 
 ## License

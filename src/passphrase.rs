@@ -3,7 +3,8 @@
 //! Session-only BIP-39 passphrase (hidden wallet) flow.
 //!
 //! 3 stages: Warning -> Enter -> Confirm Fingerprint -> Active.
-//! Passphrases are held in `Zeroizing<String>` and are never written to disk.
+//! Passphrases are held exclusively in `Zeroizing<String>`, never copied into
+//! plain unzeroized `String`s, and never written to disk.
 
 use passport_decred_core::protocol::format_fingerprint;
 use slint_keyos_platform::slint::ComponentHandle;
@@ -20,10 +21,15 @@ pub fn init(state: StoredValue<AppState>) {
 
     ps.on_begin_entry({
         move || {
-            state.borrow_mut().draft_passphrase = Zeroizing::new(String::new());
+            {
+                let mut s = state.borrow_mut();
+                s.draft_passphrase = Zeroizing::new(String::new());
+                s.preview_xpub = None;
+            }
             let ui = state.borrow().ui();
             let ps = ui.global::<PassphraseState>();
             ps.set_draft_passphrase("".into());
+            ps.set_preview_fingerprint("".into());
             ps.set_reveal_passphrase(false);
             ps.set_error_message("".into());
             ps.set_step(PassphraseStep::Enter);
@@ -32,7 +38,9 @@ pub fn init(state: StoredValue<AppState>) {
 
     ps.on_preview_passphrase({
         move |draft| {
-            let candidate = draft.to_string();
+            // Immediately wrap in Zeroizing<String> so even early-return or
+            // derivation error paths scrub heap memory on drop.
+            let candidate = Zeroizing::new(draft.to_string());
             if candidate.is_empty() {
                 let ui = state.borrow().ui();
                 ui.global::<PassphraseState>()
@@ -42,15 +50,22 @@ pub fn init(state: StoredValue<AppState>) {
             let (ui, fp_res) = {
                 let mut s = state.borrow_mut();
                 let net = s.network();
-                let res = derive_account_xpub(&s.secp, &s.security, &candidate, net, 0)
-                    .map(|xpub| format_fingerprint(xpub.fingerprint()));
-                if res.is_ok() {
-                    s.draft_passphrase = Zeroizing::new(candidate);
-                    s.haptics.click();
-                } else {
-                    s.haptics.strong_click();
+                let res = derive_account_xpub(&s.secp, &s.security, candidate.as_str(), net, 0);
+                match res {
+                    Ok(xpub) => {
+                        let fp = format_fingerprint(xpub.fingerprint());
+                        s.draft_passphrase = candidate;
+                        s.preview_xpub = Some((net, xpub));
+                        s.haptics.click();
+                        (s.ui(), Ok(fp))
+                    }
+                    Err(e) => {
+                        s.draft_passphrase = Zeroizing::new(String::new());
+                        s.preview_xpub = None;
+                        s.haptics.strong_click();
+                        (s.ui(), Err(e))
+                    }
                 }
-                (s.ui(), res)
             };
             let ps = ui.global::<PassphraseState>();
             // Scrub the Slint input box immediately once copied into Zeroizing draft.
@@ -62,6 +77,7 @@ pub fn init(state: StoredValue<AppState>) {
                     ps.set_step(PassphraseStep::Confirm);
                 }
                 Err(e) => {
+                    ps.set_preview_fingerprint("".into());
                     ps.set_error_message(e.to_string().into());
                 }
             }
@@ -70,25 +86,47 @@ pub fn init(state: StoredValue<AppState>) {
 
     ps.on_confirm_activate({
         move || {
-            let next = {
+            let (next, preview_xpub) = {
                 let mut s = state.borrow_mut();
-                std::mem::replace(&mut s.draft_passphrase, Zeroizing::new(String::new()))
+                let next =
+                    std::mem::replace(&mut s.draft_passphrase, Zeroizing::new(String::new()));
+                let preview = s.preview_xpub.take();
+                (next, preview)
             };
             if next.is_empty() {
                 return;
             }
-            {
+            let res = {
                 let mut s = state.borrow_mut();
                 let net = s.network();
-                let acct = s.active_account();
-                s.set_passphrase(next.to_string());
-                let _ = s.account_xpub(net, acct);
-                s.haptics.double_click();
-            }
+                let matched_preview = preview_xpub.filter(|&(pnet, _)| pnet == net);
+                // Move Zeroizing<String> directly (zero unzeroized copy) and reuse
+                // the previewed Account #0 ExtPubKey without repeating PBKDF2.
+                s.set_passphrase(next, matched_preview);
+                let res = s.account_xpub(net, 0);
+                if res.is_ok() {
+                    s.scrub_ui_globals();
+                    s.haptics.double_click();
+                } else {
+                    s.clear_passphrase();
+                    s.scrub_ui_globals();
+                    s.haptics.strong_click();
+                }
+                res
+            };
             crate::home::refresh_home(state);
             let ui = state.borrow().ui();
-            ui.global::<WalletState>()
-                .set_status_banner("Hidden wallet activated (session only)".into());
+            match res {
+                Ok(_) => {
+                    ui.global::<WalletState>()
+                        .set_status_banner("Hidden wallet activated (session only)".into());
+                    ui.global::<Navigate>().invoke_home(Default::default());
+                }
+                Err(e) => {
+                    ui.global::<PassphraseState>()
+                        .set_error_message(e.to_string().into());
+                }
+            }
         }
     });
 
@@ -97,6 +135,7 @@ pub fn init(state: StoredValue<AppState>) {
             {
                 let mut s = state.borrow_mut();
                 s.clear_passphrase();
+                s.scrub_ui_globals();
                 s.haptics.click();
             }
             crate::home::refresh_home(state);
@@ -108,10 +147,16 @@ pub fn init(state: StoredValue<AppState>) {
 
     ps.on_cancel({
         move || {
-            state.borrow_mut().draft_passphrase = Zeroizing::new(String::new());
+            {
+                let mut s = state.borrow_mut();
+                s.draft_passphrase = Zeroizing::new(String::new());
+                s.preview_xpub = None;
+            }
             let ui = state.borrow().ui();
-            ui.global::<PassphraseState>()
-                .set_draft_passphrase("".into());
+            let ps = ui.global::<PassphraseState>();
+            ps.set_draft_passphrase("".into());
+            ps.set_preview_fingerprint("".into());
+            ps.set_error_message("".into());
         }
     });
 }
@@ -121,6 +166,7 @@ pub fn open(state: StoredValue<AppState>) {
     let ui = state.borrow().ui();
     let ps = ui.global::<PassphraseState>();
     ps.set_draft_passphrase("".into());
+    ps.set_preview_fingerprint("".into());
     ps.set_error_message("".into());
     ps.set_reveal_passphrase(false);
     ps.set_step(if active {

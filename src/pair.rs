@@ -6,9 +6,10 @@
 use passport_decred_core::protocol::{
     format_fingerprint, AccountExportItem, AccountExportPackage, AccountQrPayload,
 };
-use slint_keyos_platform::slint::{Color, ComponentHandle};
+use slint_keyos_platform::slint::{ComponentHandle, Image};
 use slint_keyos_platform::StoredValue;
 
+use crate::qr::render_qr_image;
 use crate::state::AppState;
 use crate::storage::write_exchange_file;
 use crate::{Navigate, PairState};
@@ -83,11 +84,7 @@ pub fn refresh(state: StoredValue<AppState>) {
     let ps = ui.global::<PairState>();
     match res {
         Ok((path, fp, xpub_str, qr_text)) => {
-            let qr = slint_keyos_platform::qrcode::render(
-                qr_text.as_bytes(),
-                Color::from_rgb_u8(12, 18, 34),
-                Color::from_rgb_u8(255, 255, 255),
-            );
+            let qr = render_qr_image(qr_text.as_bytes()).unwrap_or_default();
             let preview = if xpub_str.len() > 28 {
                 format!(
                     "{}…{}",
@@ -97,6 +94,8 @@ pub fn refresh(state: StoredValue<AppState>) {
             } else {
                 xpub_str
             };
+            ps.set_status_is_error(false);
+            ps.set_status_message("".into());
             ps.set_derivation_path(path.into());
             ps.set_fingerprint(fp.into());
             ps.set_xpub_preview(preview.into());
@@ -104,6 +103,10 @@ pub fn refresh(state: StoredValue<AppState>) {
             crate::home::refresh_home(state);
         }
         Err(e) => {
+            // Clear stale previous-wallet QR and key fields on failure.
+            ps.set_xpub_preview("".into());
+            ps.set_fingerprint("".into());
+            ps.set_qr_image(Image::default());
             ps.set_status_is_error(true);
             ps.set_status_message(e.to_string().into());
         }
@@ -128,7 +131,7 @@ fn save_active_account(state: StoredValue<AppState>) -> anyhow::Result<()> {
         let pkg = AccountExportPackage::new(net, pass_active, vec![item]);
         let json = pkg.to_json_pretty()?;
         let filename = format!("passport-decred-{}-acct{acct}.dcracct", net.wire_name());
-        let saved = write_exchange_file(&s.fs, &filename, json.as_bytes())?;
+        let saved = write_exchange_file(&s.fs, &filename, None, json.as_bytes())?;
         s.haptics.double_click();
         (s.ui(), saved)
     };

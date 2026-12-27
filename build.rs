@@ -18,6 +18,7 @@ fn main() {
     });
     println!("cargo:rustc-env=FOUNDATION_THEMES_RUST_DIR={themes_rust_dir}");
     println!("cargo:rerun-if-env-changed=FOUNDATION_THEMES_RUST_DIR");
+    println!("cargo:rerun-if-changed=resources/theme.json");
 
     compile_options(CompileOptions {
         module_path: "ui/app.slint",
