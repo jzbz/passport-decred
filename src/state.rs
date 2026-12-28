@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 
 use dcr_rs::airgap::SignRequest;
-use dcr_rs::hd::ExtPubKey;
+use dcr_rs::hd::{ExtPubKey, HARDENED};
 use dcr_rs::secp256k1::{All, Secp256k1};
 use fs::Location;
 use passport_decred_core::protocol::{
@@ -236,6 +236,44 @@ impl AppState {
                 a.next_receive_index = next;
                 self.store.save(&self.fs);
             }
+        }
+    }
+
+    /// Account of the active wallet whose account key has this fingerprint on
+    /// `network`, if the device has derived that key before. Hidden-wallet
+    /// sessions match against the RAM-only xpub cache alone.
+    pub fn account_for_fingerprint(&self, network: WalletNetwork, fp: &str) -> Option<u32> {
+        if let Some(acct) = self
+            .xpub_cache
+            .iter()
+            .find(|((net, _), xpub)| *net == network && format_fingerprint(xpub.fingerprint()) == fp)
+            .map(|((_, acct), _)| *acct)
+        {
+            return Some(acct);
+        }
+        if self.is_passphrase_active() {
+            return None;
+        }
+        self.store.account_by_fingerprint(network, fp)
+    }
+
+    /// Set the receive address index of `account` to a companion-reported
+    /// value. Returns `true` when the index changed. Hidden-wallet sessions
+    /// keep it in RAM only.
+    pub fn set_receive_index(&mut self, net: WalletNetwork, account: u32, index: u32) -> bool {
+        if index >= HARDENED {
+            return false;
+        }
+        if self.is_passphrase_active() {
+            return self.session_receive_indices.insert((net, account), index) != Some(index);
+        }
+        match self.store.account_mut(account) {
+            Some(a) if a.next_receive_index != index => {
+                a.next_receive_index = index;
+                self.store.save(&self.fs);
+                true
+            }
+            _ => false,
         }
     }
 

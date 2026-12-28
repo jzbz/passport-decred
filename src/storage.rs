@@ -274,6 +274,14 @@ impl PersistedStore {
         self.accounts.iter_mut().find(|a| a.index == index)
     }
 
+    /// Index of the account whose stored fingerprint on `net` equals `fp`.
+    pub fn account_by_fingerprint(&self, net: WalletNetwork, fp: &str) -> Option<u32> {
+        self.accounts
+            .iter()
+            .find(|a| a.fingerprint_for(net) == Some(fp))
+            .map(|a| a.index)
+    }
+
     pub fn account_name(&self, index: u32) -> String {
         self.account(index)
             .map(|a| a.name.clone())

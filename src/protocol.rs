@@ -1016,13 +1016,19 @@ pub struct BalancePayload {
     pub dcr_display: String,
     pub fiat_display: String,
     pub source_note: String,
+    /// Index of the next receive address the companion will hand out for the
+    /// account, when it says so. Applied to the account's receive screen on
+    /// import and never persisted with the balance snapshot.
+    #[serde(skip)]
+    pub next_index: Option<u32>,
 }
 
 /// Parse and strictly sanitize a companion balance `key=value` payload.
 ///
 /// Accepts both v1 Koban fields (`version`, `network`, `account_fp`, `dcr`,
 /// `fiat`, `currency`, `via`, `asof`) and legacy `KeyOS-old` fields (`dcr`,
-/// `usd`, `via`, `asof`).
+/// `usd`, `via`, `asof`), plus the optional `next_index` (non-hardened index
+/// of the next receive address the companion will hand out).
 pub fn parse_balance_text(text: &str, default_via: &str) -> Result<BalancePayload, String> {
     if text.len() > MAX_BALANCE_BYTES {
         return Err("Balance payload too large".to_string());
@@ -1034,6 +1040,7 @@ pub fn parse_balance_text(text: &str, default_via: &str) -> Result<BalancePayloa
     let mut asof = String::new();
     let mut network = None;
     let mut account_fp = None;
+    let mut next_index = None;
 
     for line in text.lines().take(24) {
         if let Some((k, v)) = line.split_once('=') {
@@ -1063,6 +1070,17 @@ pub fn parse_balance_text(text: &str, default_via: &str) -> Result<BalancePayloa
                         let fp = parse_fingerprint(v_trimmed)
                             .ok_or_else(|| "Invalid balance account fingerprint".to_string())?;
                         account_fp = Some(format_fingerprint(fp));
+                    }
+                }
+                "next_index" => {
+                    let v_trimmed = v.trim();
+                    if !v_trimmed.is_empty() {
+                        let idx = v_trimmed
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|i| *i < HARDENED)
+                            .ok_or_else(|| "Invalid balance next_index".to_string())?;
+                        next_index = Some(idx);
                     }
                 }
                 _ => {}
@@ -1103,6 +1121,7 @@ pub fn parse_balance_text(text: &str, default_via: &str) -> Result<BalancePayloa
         dcr_display,
         fiat_display,
         source_note,
+        next_index,
     })
 }
 
@@ -1781,6 +1800,49 @@ mod tests {
         let neg_zero = parse_balance_text("dcr=-0.0\nfiat=-0.0", "QR").unwrap();
         assert_eq!(neg_zero.dcr_display, "0.0000 DCR");
         assert_eq!(neg_zero.fiat_display, "$0.00 USD");
+    }
+
+    #[test]
+    fn balance_parser_reads_optional_next_index() {
+        // Absent or empty: no index, payload otherwise unchanged.
+        assert_eq!(bal_next_index("dcr=1.0"), Ok(None));
+        assert_eq!(bal_next_index("dcr=1.0\nnext_index="), Ok(None));
+        assert_eq!(bal_next_index("dcr=1.0\nnext_index=   "), Ok(None));
+
+        assert_eq!(bal_next_index("dcr=1.0\nnext_index=0"), Ok(Some(0)));
+        assert_eq!(bal_next_index("dcr=1.0\n NEXT_INDEX = 42 "), Ok(Some(42)));
+        assert_eq!(
+            bal_next_index("dcr=1.0\nnext_index=2147483647"),
+            Ok(Some(HARDENED - 1))
+        );
+
+        // Hardened, out-of-range, and non-decimal values refuse the payload.
+        for bad in [
+            "2147483648",
+            "4294967296",
+            "-1",
+            "1.5",
+            "0x10",
+            "abc",
+            "1 2",
+        ] {
+            assert!(
+                bal_next_index(&format!("dcr=1.0\nnext_index={bad}")).is_err(),
+                "next_index={bad} must be refused"
+            );
+        }
+
+        // The index never rides along into a persisted balance snapshot.
+        let with = parse_balance_text("account_fp=a1b2c3d4\ndcr=1.0\nnext_index=7", "QR").unwrap();
+        let json = serde_json::to_string(&with).unwrap();
+        assert!(!json.contains("next_index"));
+        let back: BalancePayload = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.next_index, None);
+        assert_eq!(back.account_fp.as_deref(), Some("a1b2c3d4"));
+    }
+
+    fn bal_next_index(text: &str) -> Result<Option<u32>, String> {
+        parse_balance_text(text, "QR").map(|b| b.next_index)
     }
 
     #[test]

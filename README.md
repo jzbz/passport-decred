@@ -55,7 +55,10 @@ and Airlock / USB files.
   accounts, batch-export `.dcracct` files, and open passphrase-protected hidden
   wallets with fingerprint verification and zero disk trace.
 - **Companion balance display:** Strictly sanitized, passive balance import from
-  Decred Koban (`balance.dcr` or `UR:DCR-BALANCE/...`).
+  Decred Koban (`balance.dcr` or `UR:DCR-BALANCE/...`). A balance that carries
+  the optional `next_index=<n>` line also moves the Receive screen of the
+  account its `account_fp` names to address `#n`, so device and companion show
+  the same next address.
 
 ## Permanent App Identity
 
