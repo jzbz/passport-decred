@@ -23,7 +23,9 @@ pub fn ingest_ur_string(state: StoredValue<AppState>, ur_string: &str) -> Result
 }
 
 pub fn apply_text(state: StoredValue<AppState>, text: &str, default_via: &str) -> Result<()> {
-    let parsed = parse_balance_text(text, default_via).map_err(|e| anyhow!("{e}"))?;
+    let mut parsed = parse_balance_text(text, default_via).map_err(|e| anyhow!("{e}"))?;
+    // Applied to the receive screen below; never stored with the snapshot.
+    let next_index = parsed.next_index.take();
 
     let banner = {
         let mut s = state.borrow_mut();
@@ -39,6 +41,17 @@ pub fn apply_text(state: StoredValue<AppState>, text: &str, default_via: &str) -
             let _ = s.account_xpub(target_net, active_acct);
         }
 
+        // A companion that names its next receive address moves this device's
+        // receive screen to it, for the account its fingerprint identifies.
+        // Without a fingerprint, or with one of no known account, it is ignored.
+        let synced_index = match (parsed.account_fp.as_deref(), next_index) {
+            (Some(fp), Some(idx)) => s.account_for_fingerprint(target_net, fp).map(|acct| {
+                s.set_receive_index(target_net, acct, idx);
+                idx
+            }),
+            _ => None,
+        };
+
         if s.is_passphrase_active() {
             // Zero disk trace during hidden-wallet sessions.
             s.session_balances.insert(key, parsed);
@@ -46,7 +59,13 @@ pub fn apply_text(state: StoredValue<AppState>, text: &str, default_via: &str) -
             s.save_store();
         }
         s.haptics.click();
-        format!("Balance updated ({}): {dcr}", target_net.display_name())
+        match synced_index {
+            Some(idx) => format!(
+                "Balance updated ({}): {dcr} · receive address #{idx}",
+                target_net.display_name()
+            ),
+            None => format!("Balance updated ({}): {dcr}", target_net.display_name()),
+        }
     };
 
     crate::home::refresh_home(state);
