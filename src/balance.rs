@@ -44,10 +44,12 @@ pub fn apply_text(state: StoredValue<AppState>, text: &str, default_via: &str) -
         // A companion that names its next receive address moves this device's
         // receive screen to it, for the account its fingerprint identifies.
         // Without a fingerprint, or with one of no known account, it is ignored.
+        let mut store_dirty = false;
         let synced_index = match (parsed.account_fp.as_deref(), next_index) {
-            (Some(fp), Some(idx)) => s.account_for_fingerprint(target_net, fp).map(|acct| {
-                s.set_receive_index(target_net, acct, idx);
-                idx
+            (Some(fp), Some(idx)) => s.account_for_fingerprint(target_net, fp).and_then(|acct| {
+                let dirty = s.set_receive_index(target_net, acct, idx)?;
+                store_dirty |= dirty;
+                Some((acct, idx))
             }),
             _ => None,
         };
@@ -55,14 +57,22 @@ pub fn apply_text(state: StoredValue<AppState>, text: &str, default_via: &str) -
         if s.is_passphrase_active() {
             // Zero disk trace during hidden-wallet sessions.
             s.session_balances.insert(key, parsed);
-        } else if s.store.upsert_balance(key, parsed) {
-            s.save_store();
+        } else {
+            store_dirty |= s.store.upsert_balance(key, parsed);
+            if store_dirty {
+                s.save_store();
+            }
         }
         s.haptics.click();
         match synced_index {
-            Some(idx) => format!(
+            Some((acct, idx)) if acct == active_acct => format!(
                 "Balance updated ({}): {dcr} · receive address #{idx}",
                 target_net.display_name()
+            ),
+            Some((acct, idx)) => format!(
+                "Balance updated ({}): {dcr} · {} receive address #{idx}",
+                target_net.display_name(),
+                s.store.account_name(acct)
             ),
             None => format!("Balance updated ({}): {dcr}", target_net.display_name()),
         }

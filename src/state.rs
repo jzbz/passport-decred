@@ -32,6 +32,7 @@ use crate::{
 };
 
 const MAX_XPUB_CACHE: usize = 32;
+const MAX_RECEIVE_INDEX: u32 = HARDENED - 1;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestOrigin {
@@ -198,7 +199,7 @@ impl AppState {
     }
 
     pub fn receive_index(&self, net: WalletNetwork, account: u32) -> u32 {
-        if self.is_passphrase_active() {
+        let idx = if self.is_passphrase_active() {
             self.session_receive_indices
                 .get(&(net, account))
                 .copied()
@@ -206,9 +207,10 @@ impl AppState {
         } else {
             self.store
                 .account(account)
-                .map(|a| a.next_receive_index)
+                .map(|a| a.receive_index_for(net))
                 .unwrap_or(0)
-        }
+        };
+        idx.min(MAX_RECEIVE_INDEX)
     }
 
     pub fn step_receive_index(&mut self, delta: i32) {
@@ -219,22 +221,33 @@ impl AppState {
                 .session_receive_indices
                 .get(&(net, acct))
                 .copied()
-                .unwrap_or(0);
+                .unwrap_or(0)
+                .min(MAX_RECEIVE_INDEX);
             let next = if delta < 0 {
                 cur.saturating_sub(1)
             } else {
-                cur.saturating_add(1)
+                cur.saturating_add(1).min(MAX_RECEIVE_INDEX)
             };
             self.session_receive_indices.insert((net, acct), next);
-        } else if let Some(a) = self.store.account_mut(acct) {
-            let next = if delta < 0 {
-                a.next_receive_index.saturating_sub(1)
+        } else {
+            let changed = if let Some(a) = self.store.account_mut(acct) {
+                let cur = a.receive_index_for(net).min(MAX_RECEIVE_INDEX);
+                let next = if delta < 0 {
+                    cur.saturating_sub(1)
+                } else {
+                    cur.saturating_add(1).min(MAX_RECEIVE_INDEX)
+                };
+                if next != cur {
+                    a.set_receive_index_for(net, next);
+                    true
+                } else {
+                    false
+                }
             } else {
-                a.next_receive_index.saturating_add(1)
+                false
             };
-            if next != a.next_receive_index {
-                a.next_receive_index = next;
-                self.store.save(&self.fs);
+            if changed {
+                self.save_store();
             }
         }
     }
@@ -257,23 +270,32 @@ impl AppState {
         self.store.account_by_fingerprint(network, fp)
     }
 
-    /// Set the receive address index of `account` to a companion-reported
-    /// value. Returns `true` when the index changed. Hidden-wallet sessions
-    /// keep it in RAM only.
-    pub fn set_receive_index(&mut self, net: WalletNetwork, account: u32, index: u32) -> bool {
+    /// Apply a companion-reported receive index for `(net, account)` in memory
+    /// without persisting `AppData` yet.
+    ///
+    /// Returns `None` if `index` is out of range or `account` does not exist,
+    /// `Some(true)` if standard `AppData` changed and should be saved, or
+    /// `Some(false)` if the index already matched (or is kept in RAM only
+    /// during a hidden-wallet session).
+    pub fn set_receive_index(
+        &mut self,
+        net: WalletNetwork,
+        account: u32,
+        index: u32,
+    ) -> Option<bool> {
         if index >= HARDENED {
-            return false;
+            return None;
         }
         if self.is_passphrase_active() {
-            return self.session_receive_indices.insert((net, account), index) != Some(index);
+            self.session_receive_indices.insert((net, account), index);
+            return Some(false);
         }
-        match self.store.account_mut(account) {
-            Some(a) if a.next_receive_index != index => {
-                a.next_receive_index = index;
-                self.store.save(&self.fs);
-                true
-            }
-            _ => false,
+        let a = self.store.account_mut(account)?;
+        if a.receive_index_for(net) == index {
+            Some(false)
+        } else {
+            a.set_receive_index_for(net, index);
+            Some(true)
         }
     }
 

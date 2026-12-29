@@ -98,6 +98,7 @@ export component ReceivePage inherits Rectangle {
                         text: "Next";
                         variant: ButtonVariant.primary;
                         size: ControlSize.md;
+                        disabled: ReceiveState.address-index >= 2147483647;
                         full-width: true;
                         clicked => {
                             ReceiveState.next-address();

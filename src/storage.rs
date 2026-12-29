@@ -38,12 +38,28 @@ pub struct StoredAccount {
     #[serde(default)]
     pub next_receive_index: u32,
     #[serde(default)]
+    pub testnet3_next_receive_index: u32,
+    #[serde(default)]
     pub mainnet_fp: Option<String>,
     #[serde(default)]
     pub testnet3_fp: Option<String>,
 }
 
 impl StoredAccount {
+    pub fn receive_index_for(&self, net: WalletNetwork) -> u32 {
+        match net {
+            WalletNetwork::Mainnet => self.next_receive_index,
+            WalletNetwork::Testnet3 => self.testnet3_next_receive_index,
+        }
+    }
+
+    pub fn set_receive_index_for(&mut self, net: WalletNetwork, index: u32) {
+        match net {
+            WalletNetwork::Mainnet => self.next_receive_index = index,
+            WalletNetwork::Testnet3 => self.testnet3_next_receive_index = index,
+        }
+    }
+
     pub fn fingerprint_for(&self, net: WalletNetwork) -> Option<&str> {
         match net {
             WalletNetwork::Mainnet => self.mainnet_fp.as_deref(),
@@ -82,6 +98,7 @@ impl Default for PersistedStore {
                 index: 0,
                 name: "Default".to_string(),
                 next_receive_index: 0,
+                testnet3_next_receive_index: 0,
                 mainnet_fp: None,
                 testnet3_fp: None,
             }],
@@ -119,6 +136,8 @@ impl PersistedStore {
             if acct.index >= HARDENED || !seen.insert(acct.index) {
                 continue;
             }
+            acct.next_receive_index = acct.next_receive_index.min(HARDENED - 1);
+            acct.testnet3_next_receive_index = acct.testnet3_next_receive_index.min(HARDENED - 1);
             acct.name = sanitize_text(&acct.name, 28);
             if acct.name.is_empty() {
                 acct.name = if acct.index == 0 {
@@ -257,6 +276,7 @@ impl PersistedStore {
                 index: 0,
                 name: "Default".to_string(),
                 next_receive_index: 0,
+                testnet3_next_receive_index: 0,
                 mainnet_fp: None,
                 testnet3_fp: None,
             });
@@ -309,6 +329,7 @@ impl PersistedStore {
             index: next_idx,
             name,
             next_receive_index: 0,
+            testnet3_next_receive_index: 0,
             mainnet_fp: None,
             testnet3_fp: None,
         });

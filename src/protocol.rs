@@ -1075,6 +1075,9 @@ pub fn parse_balance_text(text: &str, default_via: &str) -> Result<BalancePayloa
                 "next_index" => {
                     let v_trimmed = v.trim();
                     if !v_trimmed.is_empty() {
+                        if !v_trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                            return Err("Invalid balance next_index".to_string());
+                        }
                         let idx = v_trimmed
                             .parse::<u32>()
                             .ok()
@@ -1821,6 +1824,7 @@ mod tests {
             "2147483648",
             "4294967296",
             "-1",
+            "+1",
             "1.5",
             "0x10",
             "abc",
