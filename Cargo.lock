@@ -1116,9 +1116,9 @@ checksum = "be1e0bca6c3637f992fc1cc7cbc52a78c1ef6db076dbf1059c4323d6a2048376"
 
 [[package]]
 name = "dcr-rs"
-version = "0.6.3"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc8d40e2550732b09d994c24e373ef46ce03426604a272783717f94e0bd0e573"
+checksum = "4238226a9912905bab6fb21b9b26cbbc1b6cfcb903a62b57cda0f0794f942798"
 dependencies = [
  "bip39",
  "bs58",

@@ -320,6 +320,11 @@ pub fn ingest_tx_bytes(
         let summary = req
             .review_owned(&s.secp, &xpub)
             .map_err(|e| anyhow!("REFUSED: {e}"))?;
+        if summary.tx_kind != dcr_rs::TxKind::Regular {
+            return Err(anyhow!(
+                "REFUSED: Ticket purchase (SStx) signing is not supported on Passport Prime yet"
+            ));
+        }
 
         // Only cache xpub after ownership is cryptographically proven, and only
         // for known accounts or within the bounded cache cap.

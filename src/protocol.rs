@@ -5,7 +5,7 @@
 //! balance sanitization.
 //!
 //! Wire compatibility is pinned against `dcr-koban` (`crates/koban-hw/src/passport.rs`)
-//! and `dcr-rs` `0.6.3` (`airgap::FORMAT_VERSION == 3`).
+//! and `dcr-rs` `0.7.0` (`airgap::FORMAT_VERSION == 3`).
 
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
@@ -283,7 +283,7 @@ impl AccountQrPayload {
 }
 
 // ---------------------------------------------------------------------------
-// Transaction signing helpers (dcr-rs 0.6.3 airgap v3 + OP_RETURN + warnings)
+// Transaction signing helpers (dcr-rs 0.7.0 airgap v3 + OP_RETURN + warnings)
 // ---------------------------------------------------------------------------
 
 /// Decoded `OP_RETURN` or non-standard script output for on-device confirmation.
@@ -396,6 +396,13 @@ pub fn classify_tx_outputs(
             "Transaction has {} outputs (device limit is {MAX_DEVICE_OUTPUTS})",
             req.outputs.len()
         ));
+    }
+    if req.outputs.first().is_some_and(|o| {
+        o.version == 0 && o.pk_script.first().copied() == Some(dcr_rs::address::OP_SSTX)
+    }) {
+        return Err(
+            "Ticket purchase (SStx) signing is not supported on Passport Prime yet".to_string(),
+        );
     }
 
     let mut recipients = Vec::new();
@@ -516,35 +523,6 @@ pub fn extract_op_returns(req: &SignRequest) -> Vec<OpReturnView> {
     out
 }
 
-/// Extract optional additive CBOR slot 8 (`network: Option<u8>`) from an airgap
-/// v3 CBOR `SignRequest` array (`0` = Mainnet, `1` = Testnet3, `2` = Simnet, `3` = Regnet).
-fn extract_cbor_slot8_network(bytes: &[u8]) -> Result<Option<u8>, String> {
-    let mut d = minicbor::Decoder::new(bytes);
-    let len = d
-        .array()
-        .map_err(|e| format!("Invalid transaction CBOR header: {e}"))?;
-    let Some(n) = len else {
-        return Err("Indefinite-length CBOR arrays are not supported".to_string());
-    };
-    if n < 7 {
-        return Err("Transaction package missing required fields".to_string());
-    }
-    if n > 9 {
-        return Err(format!("Unsupported transaction package field count ({n})"));
-    }
-    if n < 9 {
-        return Ok(None);
-    }
-    for _ in 0..8 {
-        d.skip()
-            .map_err(|e| format!("Invalid transaction CBOR element: {e}"))?;
-    }
-    let net_id: Option<u8> = d
-        .decode()
-        .map_err(|e| format!("Invalid transaction network field: {e}"))?;
-    Ok(net_id)
-}
-
 /// Verify optional wire network ID from CBOR slot 8 against the active device network.
 pub fn verify_wire_network(wire_network: Option<u8>, active: WalletNetwork) -> Result<(), String> {
     match wire_network {
@@ -577,7 +555,7 @@ pub fn decode_tx_request_checked(bytes: &[u8]) -> Result<DecodedTxRequest, Strin
         ));
     }
     let req = decode_sign_request(bytes).map_err(|err| describe_tx_decode_failure(bytes, err))?;
-    let wire_network = extract_cbor_slot8_network(bytes)?;
+    let wire_network = req.network;
     if req.inputs.len() > MAX_DEVICE_INPUTS {
         return Err(format!(
             "Transaction has {} inputs (device limit is {MAX_DEVICE_INPUTS})",
@@ -1632,30 +1610,37 @@ mod tests {
                 },
             ],
             account_fp: Some(acct_pub.fingerprint()),
+            network: Some(Network::Testnet.airgap_id()),
         };
 
         let cbor = encode_sign_request(&req).unwrap();
+        assert_eq!(
+            cbor[0], 0x89,
+            "expected 9-element CBOR array with slot 8 network"
+        );
         let decoded = decode_tx_request_checked(&cbor).unwrap();
-        assert_eq!(decoded.wire_network, None);
+        assert_eq!(decoded.wire_network, Some(1));
+        assert!(verify_wire_network(decoded.wire_network, WalletNetwork::Testnet3).is_ok());
+        assert!(verify_wire_network(decoded.wire_network, WalletNetwork::Mainnet).is_err());
         let summary = decoded.req.review_owned(&secp, &acct_pub).unwrap();
         assert_eq!(summary.fee, 10_000);
         assert_eq!(summary.change.len(), 1);
         assert_eq!(summary.change[0].1, 59_990_000);
 
-        // Slot 8 wire network check: Testnet3 (`1`) passes on Testnet3, fails on Mainnet;
-        // Simnet (`2`) is refused on both Testnet3 and Mainnet.
-        let mut cbor_with_slot8 = cbor.clone();
-        assert_eq!(cbor_with_slot8[0], 0x88, "expected 8-element CBOR array");
-        cbor_with_slot8[0] = 0x89;
-        cbor_with_slot8.push(0x01);
-        let decoded_slot8 = decode_tx_request_checked(&cbor_with_slot8).unwrap();
-        assert_eq!(decoded_slot8.wire_network, Some(1));
-        assert!(verify_wire_network(decoded_slot8.wire_network, WalletNetwork::Testnet3).is_ok());
-        assert!(verify_wire_network(decoded_slot8.wire_network, WalletNetwork::Mainnet).is_err());
+        // Omitting slot 8 (`network: None`) encodes an 8-element Mainnet v3 array
+        // and must be refused by `review_owned` against a Testnet3 account key.
+        let mut mainnet_req = req.clone();
+        mainnet_req.network = None;
+        let cbor_mainnet = encode_sign_request(&mainnet_req).unwrap();
+        assert_eq!(cbor_mainnet[0], 0x88, "expected 8-element CBOR array");
+        let decoded_mainnet = decode_tx_request_checked(&cbor_mainnet).unwrap();
+        assert_eq!(decoded_mainnet.wire_network, None);
+        assert!(decoded_mainnet.req.review_owned(&secp, &acct_pub).is_err());
 
-        let mut cbor_simnet = cbor.clone();
-        cbor_simnet[0] = 0x89;
-        cbor_simnet.push(0x02);
+        // Simnet (`2`) is refused on both Testnet3 and Mainnet.
+        let mut simnet_req = req.clone();
+        simnet_req.network = Some(Network::Simnet.airgap_id());
+        let cbor_simnet = encode_sign_request(&simnet_req).unwrap();
         let decoded_simnet = decode_tx_request_checked(&cbor_simnet).unwrap();
         assert_eq!(decoded_simnet.wire_network, Some(2));
         assert!(verify_wire_network(decoded_simnet.wire_network, WalletNetwork::Testnet3).is_err());
@@ -1740,8 +1725,26 @@ mod tests {
                 index: None,
             }],
             account_fp: None,
+            network: None,
         };
         assert!(classify_tx_outputs(&base_req, WalletNetwork::Mainnet).is_err());
+
+        // SStx ticket purchase outputs (OP_SSTX) are refused until Passport Prime
+        // adds a dedicated ticket review screen.
+        let mut sstx_req = base_req.clone();
+        sstx_req.outputs = vec![OutputMeta {
+            value: 5_000_000_000,
+            version: 0,
+            pk_script: dcr_rs::address::stake_p2pkh_script(
+                dcr_rs::address::StakeTag::Sstx,
+                &[0x11; 20],
+            )
+            .to_vec(),
+            is_change: false,
+            branch: None,
+            index: None,
+        }];
+        assert!(classify_tx_outputs(&sstx_req, WalletNetwork::Mainnet).is_err());
 
         let mut multi_push_req = base_req.clone();
         multi_push_req.outputs = vec![
