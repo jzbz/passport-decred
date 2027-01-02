@@ -25,6 +25,7 @@ export struct AccountItem {
 export struct ExchangeFileItem {
     name: string,
     display-name: string,
+    source-label: string,
     kind: string,
     size-label: string,
 }
@@ -110,6 +111,7 @@ export global SignTxState {
     in-out property <TxScreenState> screen: TxScreenState.idle;
     in-out property <string> origin-label: "";
     in-out property <string> signing-account: "";
+    in-out property <string> headline-label: "SENDING";
     in-out property <string> send-total: "";
     in-out property <string> fee-display: "";
     in-out property <string> fee-rate: "";
@@ -131,11 +133,13 @@ export global SignTxState {
     in-out property <string> saved-filename: "";
     in-out property <string> save-error: "";
     in-out property <string> error-message: "";
+    in-out property <bool> error-return-to-picker: false;
 
-    callback pick-file(string);
+    callback pick-file(int);
     callback refresh-files();
     callback approve-sign();
     callback reject-cancel();
+    callback dismiss-error();
     callback advance-qr-frame();
     callback toggle-qr-pause();
     callback save-signed-to-airlock();
@@ -144,6 +148,8 @@ export global SignTxState {
 
 export global SignMsgState {
     in-out property <MsgScreenState> screen: MsgScreenState.idle;
+    in-out property <string> origin-label: "";
+    in-out property <string> signing-account: "";
     in-out property <string> derivation-path: "";
     in-out property <string> top-first: "";
     in-out property <string> top-rest: "";
@@ -151,6 +157,7 @@ export global SignMsgState {
     in-out property <string> bottom-last: "";
     in-out property <string> message-text: "";
     in-out property <string> message-hex: "";
+    in-out property <bool> message-hex-truncated: false;
     in-out property <int> message-byte-len: 0;
     in-out property <bool> has-warning: false;
     in-out property <string> warning-text: "";

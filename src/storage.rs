@@ -18,14 +18,14 @@ use anyhow::{anyhow, Result};
 use dcr_rs::hd::HARDENED;
 use fs::{Location, OpenFlags};
 use passport_decred_core::protocol::{
-    format_fingerprint, parse_fingerprint, sanitize_text, BalancePayload, WalletNetwork,
-    MAX_BALANCE_BYTES, MAX_DCRMSG_BYTES, MAX_DCRTX_BYTES,
+    format_fingerprint, is_bidi_or_invisible_char, parse_fingerprint, sanitize_text,
+    BalancePayload, WalletNetwork, MAX_ACCOUNTS, MAX_BALANCE_BYTES, MAX_DCRMSG_BYTES,
+    MAX_DCRTX_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
 const STATE_FILE: &str = "decred_state_v1.json";
 const MAX_STATE_BYTES: u64 = 64 * 1024;
-const MAX_ACCOUNTS: usize = 32;
 const MAX_BALANCES: usize = 32;
 const MAX_DIR_SCAN_ENTRIES: usize = 512;
 const MAX_EXCHANGE_FILES: usize = 64;
@@ -379,6 +379,8 @@ pub struct ExchangeFile {
     pub name: String,
     /// Sanitized display label safe for Slint UI rendering.
     pub display_name: String,
+    /// Human-readable storage medium label (`"Airlock"`, `"USB"`, or `"Sim"`).
+    pub source_label: &'static str,
     pub kind: ExchangeKind,
     pub size_bytes: u64,
     pub location: Option<Location>,
@@ -396,13 +398,16 @@ impl ExchangeFile {
 
 pub fn is_valid_exchange_filename(name: &str) -> bool {
     !name.is_empty()
+        && name.len() <= 128
         && name != "."
         && name != ".."
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains("..")
         && !name.contains('\0')
-        && !name.chars().any(char::is_control)
+        && !name
+            .chars()
+            .any(|c| c.is_control() || is_bidi_or_invisible_char(c))
 }
 
 pub fn classify_exchange_filename(name: &str) -> Option<ExchangeKind> {
@@ -471,14 +476,18 @@ fn hosted_exchange_dir() -> std::path::PathBuf {
 }
 
 /// List Decred exchange files (`*.dcrtx`, `*.dcrmsg`, `balance.dcr`) from
-/// Airlock (primary) and USB (fallback) with hard scan/result caps and `O(n log n)`
-/// deduplication.
+/// Airlock (primary) and USB (fallback) with hard scan/result caps and
+/// case-insensitive per-volume deduplication (so a stale file on Airlock never
+/// shadows an identically named file on USB).
 pub fn list_exchange_files(fs_api: &crate::FileSystem) -> (Vec<ExchangeFile>, String) {
     let mut found = Vec::new();
-    let mut seen_names = BTreeSet::new();
+    let mut seen_per_loc: BTreeSet<(u8, String)> = BTreeSet::new();
     let mut truncated = false;
 
-    'locs: for (loc, _label) in [(Location::Airlock, "Airlock"), (Location::Usb, "USB")] {
+    'locs: for (loc_tag, loc, label) in [
+        (0u8, Location::Airlock, "Airlock"),
+        (1u8, Location::Usb, "USB"),
+    ] {
         if let Ok(dir) = fs_api.open_dir("", loc) {
             let mut scanned = 0usize;
             while let Ok(Some(entry)) = dir.next_entry() {
@@ -491,11 +500,12 @@ pub fn list_exchange_files(fs_api: &crate::FileSystem) -> (Vec<ExchangeFile>, St
                     continue;
                 }
                 if let Some(kind) = classify_exchange_filename(&entry.name) {
-                    if seen_names.insert(entry.name.clone()) {
+                    if seen_per_loc.insert((loc_tag, entry.name.to_ascii_lowercase())) {
                         let display_name = sanitize_text(&entry.name, 48);
                         found.push(ExchangeFile {
                             name: entry.name,
                             display_name,
+                            source_label: label,
                             kind,
                             size_bytes: entry.len,
                             location: Some(loc),
@@ -523,11 +533,12 @@ pub fn list_exchange_files(fs_api: &crate::FileSystem) -> (Vec<ExchangeFile>, St
                 }
                 let name = ent.file_name().to_string_lossy().into_owned();
                 if let Some(kind) = classify_exchange_filename(&name) {
-                    if seen_names.insert(name.clone()) {
+                    if seen_per_loc.insert((2u8, name.to_ascii_lowercase())) {
                         let display_name = sanitize_text(&name, 48);
                         found.push(ExchangeFile {
                             name,
                             display_name,
+                            source_label: "Sim",
                             kind,
                             size_bytes: meta.len(),
                             location: None,
@@ -541,12 +552,22 @@ pub fn list_exchange_files(fs_api: &crate::FileSystem) -> (Vec<ExchangeFile>, St
             }
         }
         if !found.is_empty() {
-            found.sort_by(|a, b| a.name.cmp(&b.name));
+            found.sort_by(|a, b| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+                    .then_with(|| a.source_label.cmp(b.source_label))
+            });
             return (found, format!("Sim dir: {}", host_dir.display()));
         }
     }
 
-    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found.sort_by(|a, b| {
+        a.name
+            .to_ascii_lowercase()
+            .cmp(&b.name.to_ascii_lowercase())
+            .then_with(|| a.source_label.cmp(b.source_label))
+    });
     let hint = if found.is_empty() {
         "Airlock / USB · *.dcrtx, *.dcrmsg, balance.dcr".to_string()
     } else if truncated {

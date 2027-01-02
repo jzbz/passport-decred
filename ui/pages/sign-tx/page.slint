@@ -81,7 +81,7 @@ export component SignTxPage inherits Rectangle {
                     }
                 }
 
-                for item in SignTxState.files: Rectangle {
+                for item[idx] in SignTxState.files: Rectangle {
                     border-radius: Theme.radius-md;
                     background: Theme.palette-surface;
                     border-width: 1px;
@@ -89,7 +89,7 @@ export component SignTxPage inherits Rectangle {
 
                     TouchArea {
                         clicked => {
-                            SignTxState.pick-file(item.name);
+                            SignTxState.pick-file(idx);
                         }
                     }
 
@@ -112,7 +112,7 @@ export component SignTxPage inherits Rectangle {
                             }
 
                             Text {
-                                text: item.kind + " · " + item.size-label;
+                                text: item.source-label + " · " + item.kind + " · " + item.size-label;
                                 color: Theme.palette-muted;
                                 font-family: Theme.font-primary;
                                 font-size: 13px;
@@ -166,7 +166,7 @@ export component SignTxPage inherits Rectangle {
                         spacing: 4px;
 
                         Text {
-                            text: "SENDING (" + WalletState.network-label + ")";
+                            text: SignTxState.headline-label + " (" + WalletState.network-label + ")";
                             color: Theme.palette-primary;
                             font-family: Theme.font-primary;
                             font-size: 13px;
@@ -372,7 +372,7 @@ export component SignTxPage inherits Rectangle {
                         : "Scan QR in Decred Koban to broadcast";
                     back-clicked => {
                         SignTxState.reject-cancel();
-                        Navigate.backward();
+                        Navigate.return-home();
                     }
                 }
 
@@ -445,7 +445,7 @@ export component SignTxPage inherits Rectangle {
                     full-width: true;
                     clicked => {
                         SignTxState.reject-cancel();
-                        Navigate.home({});
+                        Navigate.return-home();
                     }
                 }
             }
@@ -455,11 +455,11 @@ export component SignTxPage inherits Rectangle {
                 spacing: Theme.spacing-md;
 
                 PageHeader {
-                    title: "Signed & Saved";
-                    subtitle: "Ready for Decred Koban";
+                    title: SignTxState.save-error == "" ? "Signed & Saved" : "Signed — Save Failed";
+                    subtitle: SignTxState.save-error == "" ? "Ready for Decred Koban" : "Retry save or display QR below";
                     back-clicked => {
                         SignTxState.reject-cancel();
-                        Navigate.home({});
+                        Navigate.return-home();
                     }
                 }
 
@@ -467,15 +467,15 @@ export component SignTxPage inherits Rectangle {
                     border-radius: Theme.radius-lg;
                     background: Theme.palette-surface;
                     border-width: 1px;
-                    border-color: Theme.color-success;
+                    border-color: SignTxState.save-error == "" ? Theme.color-success : Theme.color-warning;
 
                     VerticalLayout {
                         padding: 20px;
                         spacing: 10px;
 
                         Text {
-                            text: "Transaction Signed";
-                            color: Theme.color-success;
+                            text: SignTxState.save-error == "" ? "Transaction Signed" : "Signed in Memory";
+                            color: SignTxState.save-error == "" ? Theme.color-success : Theme.color-warning;
                             font-family: Theme.font-primary;
                             font-size: 22px;
                             font-weight: Theme.font-weight-bold;
@@ -492,7 +492,7 @@ export component SignTxPage inherits Rectangle {
                             wrap: word-wrap;
                         }
 
-                        Text {
+                        if SignTxState.save-error == "": Text {
                             text: "Import this signed file into Decred Koban to verify and broadcast to the Decred network.";
                             color: Theme.palette-muted;
                             font-family: Theme.font-primary;
@@ -550,7 +550,7 @@ export component SignTxPage inherits Rectangle {
                     full-width: true;
                     clicked => {
                         SignTxState.reject-cancel();
-                        Navigate.home({});
+                        Navigate.return-home();
                     }
                 }
             }
@@ -562,8 +562,7 @@ export component SignTxPage inherits Rectangle {
                 PageHeader {
                     title: SignTxState.screen == TxScreenState.error ? "Refused" : "Sign Transaction";
                     back-clicked => {
-                        SignTxState.reject-cancel();
-                        Navigate.backward();
+                        SignTxState.dismiss-error();
                     }
                 }
 
@@ -590,13 +589,12 @@ export component SignTxPage inherits Rectangle {
                 }
 
                 Button {
-                    text: "Back to Home";
+                    text: SignTxState.error-return-to-picker ? "Back to Files" : "Back to Home";
                     variant: ButtonVariant.primary;
                     size: ControlSize.md;
                     full-width: true;
                     clicked => {
-                        SignTxState.reject-cancel();
-                        Navigate.home({});
+                        SignTxState.dismiss-error();
                     }
                 }
             }

@@ -33,7 +33,10 @@ export component SignMsgPage inherits Rectangle {
 
                 PageHeader {
                     title: "Sign Message";
-                    subtitle: SignMsgState.derivation-path;
+                    subtitle: SignMsgState.signing-account
+                        + " · "
+                        + SignMsgState.derivation-path
+                        + (SignMsgState.origin-label != "" ? (" · " + SignMsgState.origin-label) : "");
                     back-clicked => {
                         SignMsgState.reject-cancel();
                         Navigate.backward();
@@ -98,7 +101,9 @@ export component SignMsgPage inherits Rectangle {
                             padding-top: 6px;
 
                             Text {
-                                text: "RAW UTF-8 HEX";
+                                text: SignMsgState.message-hex-truncated
+                                    ? "RAW UTF-8 HEX (FIRST 256 B)"
+                                    : "RAW UTF-8 HEX";
                                 color: Theme.color-warning;
                                 font-family: Theme.font-primary;
                                 font-size: 11px;
@@ -146,7 +151,7 @@ export component SignMsgPage inherits Rectangle {
                     subtitle: "Scan UR:DCR-SIGNATURE in Koban";
                     back-clicked => {
                         SignMsgState.reject-cancel();
-                        Navigate.home({});
+                        Navigate.return-home();
                     }
                 }
 
@@ -221,7 +226,7 @@ export component SignMsgPage inherits Rectangle {
                     full-width: true;
                     clicked => {
                         SignMsgState.reject-cancel();
-                        Navigate.home({});
+                        Navigate.return-home();
                     }
                 }
             }
@@ -230,11 +235,11 @@ export component SignMsgPage inherits Rectangle {
                 spacing: Theme.spacing-md;
 
                 PageHeader {
-                    title: "Signature Saved";
-                    subtitle: "Ready for Decred Koban";
+                    title: SignMsgState.save-error == "" ? "Signature Saved" : "Signed — Save Failed";
+                    subtitle: SignMsgState.save-error == "" ? "Ready for Decred Koban" : "Retry save or display QR below";
                     back-clicked => {
                         SignMsgState.reject-cancel();
-                        Navigate.home({});
+                        Navigate.return-home();
                     }
                 }
 
@@ -242,15 +247,15 @@ export component SignMsgPage inherits Rectangle {
                     border-radius: Theme.radius-lg;
                     background: Theme.palette-surface;
                     border-width: 1px;
-                    border-color: Theme.color-success;
+                    border-color: SignMsgState.save-error == "" ? Theme.color-success : Theme.color-warning;
 
                     VerticalLayout {
                         padding: 18px;
                         spacing: 8px;
 
                         Text {
-                            text: "Message Signed";
-                            color: Theme.color-success;
+                            text: SignMsgState.save-error == "" ? "Message Signed" : "Signed in Memory";
+                            color: SignMsgState.save-error == "" ? Theme.color-success : Theme.color-warning;
                             font-family: Theme.font-primary;
                             font-size: 20px;
                             font-weight: Theme.font-weight-bold;
@@ -324,7 +329,7 @@ export component SignMsgPage inherits Rectangle {
                     full-width: true;
                     clicked => {
                         SignMsgState.reject-cancel();
-                        Navigate.home({});
+                        Navigate.return-home();
                     }
                 }
             }
@@ -336,7 +341,7 @@ export component SignMsgPage inherits Rectangle {
                     title: SignMsgState.screen == MsgScreenState.error ? "Message Refused" : "Sign Message";
                     back-clicked => {
                         SignMsgState.reject-cancel();
-                        Navigate.backward();
+                        Navigate.return-home();
                     }
                 }
 
@@ -371,7 +376,7 @@ export component SignMsgPage inherits Rectangle {
                     full-width: true;
                     clicked => {
                         SignMsgState.reject-cancel();
-                        Navigate.home({});
+                        Navigate.return-home();
                     }
                 }
             }

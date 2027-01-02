@@ -65,6 +65,8 @@ fn clear_sign_msg_ui(state: StoredValue<AppState>) {
     let ui = state.borrow().ui();
     let sm = ui.global::<SignMsgState>();
     sm.set_screen(MsgScreenState::Idle);
+    sm.set_origin_label("".into());
+    sm.set_signing_account("".into());
     sm.set_derivation_path("".into());
     sm.set_top_first("".into());
     sm.set_top_rest("".into());
@@ -72,6 +74,7 @@ fn clear_sign_msg_ui(state: StoredValue<AppState>) {
     sm.set_bottom_last("".into());
     sm.set_message_text("".into());
     sm.set_message_hex("".into());
+    sm.set_message_hex_truncated(false);
     sm.set_message_byte_len(0);
     sm.set_has_warning(false);
     sm.set_warning_text("".into());
@@ -91,7 +94,7 @@ pub fn ingest_msg_bytes(
 ) -> Result<()> {
     let req = SignMessageRequest::decode_cbor(bytes).map_err(|e| anyhow!("{e}"))?;
 
-    let review = {
+    let (review, account_label) = {
         let mut s = state.borrow_mut();
         let net = s.network();
         // Derive without inserting untrusted req.account into xpub_cache yet.
@@ -99,9 +102,11 @@ pub fn ingest_msg_bytes(
             .derive_for_untrusted_account(net, req.account)
             .map_err(|e| anyhow!("Seed error: {e}"))?;
         let review = review_sign_message(&s.secp, net, &xpub, &req).map_err(|e| anyhow!("{e}"))?;
-        if s.store.account(req.account).is_some() {
+        if s.has_account(req.account) {
             s.insert_cached_xpub(net, req.account, xpub);
         }
+        let account_label = format!("{} (#{})", s.account_name(req.account), req.account);
+        s.clear_pending_tx();
         s.clear_pending_msg();
         s.pending_msg = Some(PendingMsg {
             origin,
@@ -110,7 +115,7 @@ pub fn ingest_msg_bytes(
             req,
         });
         s.haptics.click();
-        review
+        (review, account_label)
     };
 
     let chunks = chunk_address(&review.address);
@@ -127,6 +132,8 @@ pub fn ingest_msg_bytes(
 
     let ui = state.borrow().ui();
     let sm = ui.global::<SignMsgState>();
+    sm.set_origin_label(origin.label().into());
+    sm.set_signing_account(account_label.into());
     sm.set_derivation_path(review.path.into());
     sm.set_top_first(chunks.top_first.into());
     sm.set_top_rest(chunks.top_rest.into());
@@ -134,6 +141,7 @@ pub fn ingest_msg_bytes(
     sm.set_bottom_last(chunks.bottom_last.into());
     sm.set_message_text(review.message.into());
     sm.set_message_hex(review.message_hex.into());
+    sm.set_message_hex_truncated(review.message_hex_truncated);
     sm.set_message_byte_len(review.byte_len as i32);
     sm.set_has_warning(!warnings.is_empty());
     sm.set_warning_text(warnings.join(" ").into());

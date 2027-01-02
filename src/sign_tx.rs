@@ -7,9 +7,10 @@ use anyhow::{anyhow, Result};
 use dcr_rs::airgap::{sign_request, ReviewSummary};
 use fs::Location;
 use passport_decred_core::protocol::{
-    chunk_address, classify_tx_outputs, decode_tx_request_checked, fee_is_worrying,
-    format_dcr_atoms, locktime_expiry_warning, verify_wire_network, ClassifiedTxOutputs,
-    UrFrameStream, UR_TYPE_BALANCE, UR_TYPE_SIGNED_TX, UR_TYPE_SIGN_MESSAGE, UR_TYPE_SIGN_REQUEST,
+    chunk_address, classify_tx_outputs, decode_single_ur, decode_tx_request_checked,
+    estimate_signed_tx_bytes, fee_is_worrying, format_dcr_atoms, locktime_expiry_warning,
+    verify_wire_network, ClassifiedTxOutputs, UrFrameStream, UR_TYPE_BALANCE, UR_TYPE_SIGNED_TX,
+    UR_TYPE_SIGN_MESSAGE, UR_TYPE_SIGN_REQUEST,
 };
 use slint_keyos_platform::gui_server_api::navigation::qrscanner::{ScanQrOptions, ScanQrResult};
 use slint_keyos_platform::navigation::open_qr_scanner;
@@ -41,10 +42,32 @@ pub fn init(state: StoredValue<AppState>) {
     });
 
     st.on_pick_file({
-        move |name| {
-            if let Err(e) = load_picked_file(state, name.as_str()) {
-                log::error!("load file {name} failed: {e:?}");
+        move |idx| {
+            if let Err(e) = load_picked_file(state, idx) {
+                log::error!("load file #{idx} failed: {e:?}");
+                let ui = state.borrow().ui();
+                ui.global::<SignTxState>().set_error_return_to_picker(true);
                 show_error(state, &e.to_string());
+            }
+        }
+    });
+
+    st.on_dismiss_error({
+        move || {
+            let return_to_picker = state
+                .borrow()
+                .ui()
+                .global::<SignTxState>()
+                .get_error_return_to_picker();
+            state.borrow_mut().clear_pending_tx();
+            clear_sign_tx_ui(state);
+            if return_to_picker {
+                refresh_file_picker(state);
+                let ui = state.borrow().ui();
+                ui.global::<SignTxState>()
+                    .set_screen(TxScreenState::PickFile);
+            } else {
+                crate::home::go_home(state);
             }
         }
     });
@@ -109,7 +132,9 @@ fn clear_sign_tx_ui(state: StoredValue<AppState>) {
     let ui = state.borrow().ui();
     let st = ui.global::<SignTxState>();
     st.set_screen(TxScreenState::Idle);
+    st.set_origin_label("".into());
     st.set_signing_account("".into());
+    st.set_headline_label("SENDING".into());
     st.set_send_total("".into());
     st.set_fee_display("".into());
     st.set_fee_rate("".into());
@@ -126,6 +151,7 @@ fn clear_sign_tx_ui(state: StoredValue<AppState>) {
     st.set_saved_filename("".into());
     st.set_save_error("".into());
     st.set_error_message("".into());
+    st.set_error_return_to_picker(false);
 }
 
 /// Open the KeyOS modal QR scanner and route the decoded payload to tx sign,
@@ -153,10 +179,7 @@ pub fn begin_qr_scan(state: StoredValue<AppState>) -> Result<()> {
 pub fn handle_scan_result(state: StoredValue<AppState>, scan: ScanQrResult) -> Result<()> {
     match scan {
         ScanQrResult::Ur2 { ur_type, data, .. } => match ur_type.to_ascii_lowercase().as_str() {
-            UR_TYPE_SIGN_REQUEST => {
-                navigate_to_sign_tx(state);
-                ingest_tx_bytes(state, RequestOrigin::Qr, None, None, &data)
-            }
+            UR_TYPE_SIGN_REQUEST => ingest_tx_bytes(state, RequestOrigin::Qr, None, None, &data),
             UR_TYPE_SIGN_MESSAGE => {
                 crate::sign_msg::ingest_msg_bytes(state, RequestOrigin::Qr, None, None, &data)
             }
@@ -172,10 +195,19 @@ pub fn handle_scan_result(state: StoredValue<AppState>, scan: ScanQrResult) -> R
         ScanQrResult::Qr { data, .. } => {
             let text = String::from_utf8_lossy(&data);
             let trimmed = text.trim();
-            if trimmed.to_ascii_uppercase().starts_with("UR:DCR-BALANCE/") {
+            let upper = trimmed.to_ascii_uppercase();
+            if upper.starts_with("UR:DCR-BALANCE/") {
                 crate::balance::ingest_ur_string(state, trimmed)?;
                 crate::home::go_home(state);
                 Ok(())
+            } else if upper.starts_with("UR:DCR-SIGN-REQUEST/") {
+                let raw = decode_single_ur(trimmed, UR_TYPE_SIGN_REQUEST)
+                    .map_err(|e| anyhow!("{e}"))?;
+                ingest_tx_bytes(state, RequestOrigin::Qr, None, None, &raw)
+            } else if upper.starts_with("UR:DCR-SIGN-MESSAGE/") {
+                let raw = decode_single_ur(trimmed, UR_TYPE_SIGN_MESSAGE)
+                    .map_err(|e| anyhow!("{e}"))?;
+                crate::sign_msg::ingest_msg_bytes(state, RequestOrigin::Qr, None, None, &raw)
             } else {
                 Err(anyhow!(
                     "Unrecognized QR code — scan a Decred transaction, message, or balance UR."
@@ -196,8 +228,12 @@ pub fn reset_for_incoming_scan(state: StoredValue<AppState>) {
     let ui = state.borrow().ui();
     let sm = ui.global::<SignMsgState>();
     sm.set_screen(MsgScreenState::Idle);
+    sm.set_origin_label("".into());
+    sm.set_signing_account("".into());
+    sm.set_derivation_path("".into());
     sm.set_message_text("".into());
     sm.set_message_hex("".into());
+    sm.set_message_hex_truncated(false);
     sm.set_message_byte_len(0);
     sm.set_has_warning(false);
     sm.set_warning_text("".into());
@@ -225,6 +261,7 @@ fn refresh_file_picker(state: StoredValue<AppState>) {
             .map(|f| ExchangeFileItem {
                 name: f.name.clone().into(),
                 display_name: f.display_name.clone().into(),
+                source_label: f.source_label.into(),
                 kind: f.kind.label().into(),
                 size_label: f.size_label().into(),
             })
@@ -233,18 +270,19 @@ fn refresh_file_picker(state: StoredValue<AppState>) {
         (s.ui(), items, hint)
     };
     let st = ui.global::<SignTxState>();
+    st.set_error_return_to_picker(false);
     st.set_files(ModelRc::new(VecModel::from(items)));
     st.set_files_hint(hint.into());
 }
 
-fn load_picked_file(state: StoredValue<AppState>, name: &str) -> Result<()> {
+fn load_picked_file(state: StoredValue<AppState>, row_idx: i32) -> Result<()> {
     let entry = {
         let s = state.borrow();
+        let idx = usize::try_from(row_idx).map_err(|_| anyhow!("Invalid file selection"))?;
         s.exchange_files
-            .iter()
-            .find(|f| f.name == name)
+            .get(idx)
             .cloned()
-            .ok_or_else(|| anyhow!("File {name} is no longer listed"))?
+            .ok_or_else(|| anyhow!("Selected file is no longer listed"))?
     };
 
     let bytes = {
@@ -270,7 +308,7 @@ fn load_picked_file(state: StoredValue<AppState>, name: &str) -> Result<()> {
         ExchangeKind::Balance => {
             let text = String::from_utf8(bytes)
                 .map_err(|e| anyhow!("Balance file is not valid UTF-8: {e}"))?;
-            crate::balance::apply_text(state, &text, "Airlock")?;
+            crate::balance::apply_text(state, &text, entry.source_label)?;
             crate::home::go_home(state);
             Ok(())
         }
@@ -291,8 +329,9 @@ pub fn ingest_tx_bytes(
     let req = decoded.req;
     let n_in = req.inputs.len();
     let n_out = req.outputs.len();
+    let est_bytes = estimate_signed_tx_bytes(&req);
 
-    let (summary, classified, account_label) = {
+    let (summary, classified, account_label, needs_fee_ack) = {
         let mut s = state.borrow_mut();
         let net = s.network();
         verify_wire_network(decoded.wire_network, net).map_err(|e| anyhow!("REFUSED: {e}"))?;
@@ -327,13 +366,13 @@ pub fn ingest_tx_bytes(
         }
 
         // Only cache xpub after ownership is cryptographically proven, and only
-        // for known accounts or within the bounded cache cap.
-        if s.store.account(req.account).is_some() {
+        // for known accounts of the active wallet within the bounded cache cap.
+        if s.has_account(req.account) {
             s.insert_cached_xpub(net, req.account, xpub);
         }
 
         let needs_fee_ack = fee_is_worrying(summary.fee, &summary.recipients);
-        let account_label = format!("{} (#{})", s.store.account_name(req.account), req.account);
+        let account_label = format!("{} (#{})", s.account_name(req.account), req.account);
 
         s.clear_pending_tx();
         s.pending_tx = Some(PendingTx {
@@ -344,7 +383,7 @@ pub fn ingest_tx_bytes(
             needs_fee_ack,
         });
         s.haptics.click();
-        (summary, classified, account_label)
+        (summary, classified, account_label, needs_fee_ack)
     };
 
     render_review(
@@ -355,11 +394,14 @@ pub fn ingest_tx_bytes(
         origin,
         n_in,
         n_out,
+        est_bytes,
+        needs_fee_ack,
     );
     navigate_to_sign_tx(state);
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_review(
     state: StoredValue<AppState>,
     summary: &ReviewSummary,
@@ -368,12 +410,13 @@ fn render_review(
     origin: RequestOrigin,
     n_in: usize,
     n_out: usize,
+    est_bytes: usize,
+    worrying: bool,
 ) {
     let ui = state.borrow().ui();
     let st = ui.global::<SignTxState>();
 
     let change_total: i64 = summary.change.iter().map(|(_, amt)| *amt).sum();
-    let worrying = fee_is_worrying(summary.fee, &summary.recipients);
 
     let recip_rows: Vec<RecipientRow> = classified
         .recipients
@@ -400,18 +443,33 @@ fn render_review(
         })
         .collect();
 
-    let est_size = 12 + 166 * (n_in as i64) + 36 * (n_out as i64);
-    let rate = if est_size > 0 {
-        summary.fee / est_size
+    let fee_rate_str = if est_bytes > 0 {
+        let tenths = (i128::from(summary.fee.max(0)) * 10) / (est_bytes as i128);
+        format!(
+            "≈ {}.{} atoms/B (est. {est_bytes} B)",
+            tenths / 10,
+            tenths % 10
+        )
     } else {
-        0
+        String::new()
+    };
+
+    let headline = if classified.send_total == 0 && classified.recipients.is_empty() {
+        if !classified.data_and_script_outputs.is_empty() {
+            "DATA / SELF-TRANSACTION"
+        } else {
+            "SELF-TRANSFER / CONSOLIDATION"
+        }
+    } else {
+        "SENDING"
     };
 
     st.set_origin_label(origin.label().into());
     st.set_signing_account(account_label.into());
+    st.set_headline_label(headline.into());
     st.set_send_total(format_dcr_atoms(classified.send_total).into());
     st.set_fee_display(format_dcr_atoms(summary.fee).into());
-    st.set_fee_rate(format!("≈ {rate} atoms/B (est.)").into());
+    st.set_fee_rate(fee_rate_str.into());
     st.set_has_change(!summary.change.is_empty());
     st.set_change_display(format_dcr_atoms(change_total).into());
     st.set_fee_warning(worrying);
@@ -585,6 +643,8 @@ pub fn show_error(state: StoredValue<AppState>, msg: &str) {
 }
 
 pub fn show_scan_error(state: StoredValue<AppState>, msg: &str) {
+    let ui = state.borrow().ui();
+    ui.global::<SignTxState>().set_error_return_to_picker(false);
     navigate_to_sign_tx(state);
     show_error(state, msg);
 }
