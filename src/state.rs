@@ -14,17 +14,19 @@
 
 use std::collections::BTreeMap;
 
+use anyhow::{anyhow, Result};
 use dcr_rs::airgap::SignRequest;
-use dcr_rs::hd::{ExtPubKey, HARDENED};
+use dcr_rs::hd::{ExtPubKey, PubBranchDeriver, BRANCH_EXTERNAL, HARDENED};
 use dcr_rs::secp256k1::{All, Secp256k1};
 use fs::Location;
 use passport_decred_core::protocol::{
-    format_fingerprint, BalancePayload, SignMessageRequest, UrFrameStream, WalletNetwork,
+    format_fingerprint, sanitize_text, BalancePayload, SignMessageRequest, UrFrameStream,
+    WalletNetwork, MAX_ACCOUNTS,
 };
 use slint_keyos_platform::slint::{ComponentHandle, Image, ModelRc, VecModel, Weak};
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::keys::{derive_account_xpub, KeyError};
+use crate::keys::{derive_account_xpub, derive_receive_address, KeyError};
 use crate::storage::{ExchangeFile, PersistedStore};
 use crate::{
     AppWindow, MsgScreenState, PairState, PassphraseState, ReceiveState, SignMsgState, SignTxState,
@@ -83,11 +85,14 @@ pub struct AppState {
     /// RAM-only session overrides when `is_passphrase_active()` (never persisted).
     session_network: WalletNetwork,
     session_active_account: u32,
+    session_accounts: Vec<(u32, String)>,
     pub session_receive_indices: BTreeMap<(WalletNetwork, u32), u32>,
     pub session_balances: BTreeMap<String, BalancePayload>,
 
     /// Bounded cache of neutered account xpubs for the active passphrase session.
     xpub_cache: BTreeMap<(WalletNetwork, u32), ExtPubKey>,
+    /// Bounded cache of pre-keyed external-branch (`m/44'/coin'/account'/0`) derivers.
+    receive_branch_cache: BTreeMap<(WalletNetwork, u32), PubBranchDeriver>,
 
     /// Last listed Airlock/USB files for the picker.
     pub exchange_files: Vec<ExchangeFile>,
@@ -132,9 +137,11 @@ impl AppState {
             preview_xpub: None,
             session_network: initial_net,
             session_active_account: 0,
+            session_accounts: Vec::new(),
             session_receive_indices: BTreeMap::new(),
             session_balances: BTreeMap::new(),
             xpub_cache: BTreeMap::new(),
+            receive_branch_cache: BTreeMap::new(),
             exchange_files: Vec::new(),
             pending_tx: None,
             signed_tx_bytes: None,
@@ -177,7 +184,7 @@ impl AppState {
             self.session_network = next;
         } else {
             self.store.network = next;
-            self.store.save(&self.fs);
+            self.save_store();
         }
     }
 
@@ -189,12 +196,82 @@ impl AppState {
         }
     }
 
+    pub fn has_account(&self, index: u32) -> bool {
+        if self.is_passphrase_active() {
+            self.session_accounts.iter().any(|(i, _)| *i == index)
+        } else {
+            self.store.account(index).is_some()
+        }
+    }
+
+    pub fn account_name(&self, index: u32) -> String {
+        if self.is_passphrase_active() {
+            self.session_accounts
+                .iter()
+                .find(|(i, _)| *i == index)
+                .map(|(_, name)| name.clone())
+                .unwrap_or_else(|| {
+                    if index == 0 {
+                        "Default".to_string()
+                    } else {
+                        format!("Account #{index}")
+                    }
+                })
+        } else {
+            self.store.account_name(index)
+        }
+    }
+
+    pub fn accounts_list(&self) -> Vec<(u32, String)> {
+        if self.is_passphrase_active() {
+            self.session_accounts.clone()
+        } else {
+            self.store
+                .accounts
+                .iter()
+                .map(|a| (a.index, a.name.clone()))
+                .collect()
+        }
+    }
+
+    pub fn create_account(&mut self, raw_name: &str) -> Result<u32> {
+        if self.is_passphrase_active() {
+            if self.session_accounts.len() >= MAX_ACCOUNTS {
+                return Err(anyhow!("Maximum of {MAX_ACCOUNTS} accounts reached"));
+            }
+            let name = sanitize_text(raw_name, 28);
+            if name.is_empty() {
+                return Err(anyhow!("Enter a name for the new account"));
+            }
+            let next_idx = self
+                .session_accounts
+                .iter()
+                .map(|(i, _)| *i)
+                .max()
+                .map_or(0, |m| m.saturating_add(1));
+            if next_idx >= HARDENED {
+                return Err(anyhow!("Account index limit reached"));
+            }
+            self.session_accounts.push((next_idx, name));
+            self.session_active_account = next_idx;
+            Ok(next_idx)
+        } else {
+            let new_idx = self.store.add_account(raw_name)?;
+            self.store.active_account = new_idx;
+            self.save_store();
+            Ok(new_idx)
+        }
+    }
+
     pub fn set_active_account(&mut self, account: u32) {
+        if account >= HARDENED || !self.has_account(account) {
+            return;
+        }
         if self.is_passphrase_active() {
             self.session_active_account = account;
-        } else {
+        } else if self.store.active_account != account {
             self.store.active_account = account;
-            self.store.save(&self.fs);
+            self.save_store();
         }
     }
 
@@ -323,9 +400,15 @@ impl AppState {
         self.preview_xpub = None;
         self.session_network = cur_net;
         self.session_active_account = 0;
+        self.session_accounts = if self.passphrase.is_empty() {
+            Vec::new()
+        } else {
+            vec![(0, "Default".to_string())]
+        };
         self.session_receive_indices.clear();
         self.session_balances.clear();
         self.xpub_cache.clear();
+        self.receive_branch_cache.clear();
         self.clear_pending_tx();
         self.clear_pending_msg();
         if let Some((net, xpub)) = prederived_acct0 {
@@ -376,15 +459,56 @@ impl AppState {
         )?;
         let fp = format_fingerprint(xpub.fingerprint());
         if !self.is_passphrase_active() {
-            if let Some(acct) = self.store.account_mut(account) {
+            let fp_changed = if let Some(acct) = self.store.account_mut(account) {
                 if acct.fingerprint_for(network) != Some(fp.as_str()) {
                     acct.set_fingerprint_for(network, fp);
-                    self.store.save(&self.fs);
+                    true
+                } else {
+                    false
                 }
+            } else {
+                false
+            };
+            if fp_changed {
+                self.save_store();
             }
         }
         self.insert_cached_xpub(network, account, xpub);
         Ok(xpub)
+    }
+
+    /// Derive a receive address at `m/44'/coin'/account'/0/index` using a
+    /// cached external-branch [`PubBranchDeriver`] so repeated `Next`/`Prev`
+    /// taps perform only one leaf EC scalar multiplication.
+    pub fn receive_address(
+        &mut self,
+        network: WalletNetwork,
+        account: u32,
+        index: u32,
+    ) -> Result<String, KeyError> {
+        if !self.receive_branch_cache.contains_key(&(network, account)) {
+            let xpub = self.account_xpub(network, account)?;
+            let branch0 = xpub
+                .derive_child(&self.secp, BRANCH_EXTERNAL)
+                .map_err(KeyError::Derive)?;
+            if self.receive_branch_cache.len() >= MAX_XPUB_CACHE {
+                if let Some(evict_key) = self
+                    .receive_branch_cache
+                    .keys()
+                    .find(|&&(n, a)| !(n == network && a == 0))
+                    .copied()
+                {
+                    self.receive_branch_cache.remove(&evict_key);
+                }
+            }
+            self.receive_branch_cache
+                .insert((network, account), PubBranchDeriver::new(&branch0));
+        }
+        let deriver = self
+            .receive_branch_cache
+            .get(&(network, account))
+            .expect("branch deriver just cached");
+        derive_receive_address(&self.secp, deriver, index)
     }
 
     /// Derive (or fetch cached) account `ExtPubKey` for an untrusted incoming

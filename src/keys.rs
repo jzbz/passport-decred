@@ -18,7 +18,7 @@
 //! exact hardened BIP-32 derivation (`m/44'/42'/account'` on Mainnet,
 //! `m/44'/1'/account'` on Testnet3) and zeroizes private keys on drop.
 
-use dcr_rs::hd::{ExtPrivKey, ExtPubKey, BRANCH_EXTERNAL};
+use dcr_rs::hd::{ExtPrivKey, ExtPubKey, PubBranchDeriver};
 use dcr_rs::secp256k1::{All, Secp256k1};
 use passport_decred_core::protocol::{master_key_from_app_seed, WalletNetwork};
 
@@ -70,15 +70,16 @@ pub fn derive_account_xpub(
     Ok(acct_priv.neuter(secp))
 }
 
-/// Derive a receive address at `m/44'/coin'/account'/0/index` purely from the
-/// cached account `ExtPubKey` — touches no private key or secure element.
+/// Derive a receive address at `m/44'/coin'/account'/0/index` from a pre-keyed
+/// external-branch [`PubBranchDeriver`] — performs a single leaf EC scalar
+/// multiply and touches no private key or secure element.
 pub fn derive_receive_address(
     secp: &Secp256k1<All>,
-    account_xpub: &ExtPubKey,
+    branch_deriver: &PubBranchDeriver,
     index: u32,
 ) -> Result<String, KeyError> {
-    let child = account_xpub
-        .derive_path(secp, &[BRANCH_EXTERNAL, index])
+    let pk = branch_deriver
+        .derive_pubkey(secp, index)
         .map_err(KeyError::Derive)?;
-    Ok(child.p2pkh_address())
+    Ok(dcr_rs::Address::from_pubkey(&pk, branch_deriver.network()).encode())
 }

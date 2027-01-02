@@ -11,7 +11,7 @@ use slint_keyos_platform::StoredValue;
 use crate::keys::load_master_key;
 use crate::state::AppState;
 use crate::storage::write_exchange_file;
-use crate::{AccountItem, AccountsState, Navigate};
+use crate::{AccountItem, AccountsState, Navigate, WalletState};
 
 pub fn init(state: StoredValue<AppState>) {
     let ui = state.borrow().ui();
@@ -20,11 +20,13 @@ pub fn init(state: StoredValue<AppState>) {
     acc.on_select_account({
         move |idx| {
             if let Ok(acct_idx) = u32::try_from(idx) {
-                {
+                let ui = {
                     let mut s = state.borrow_mut();
                     s.set_active_account(acct_idx);
                     s.haptics.click();
-                }
+                    s.ui()
+                };
+                ui.global::<WalletState>().set_status_banner("".into());
                 refresh(state);
                 crate::home::go_home(state);
             }
@@ -33,25 +35,17 @@ pub fn init(state: StoredValue<AppState>) {
 
     acc.on_create_account({
         move |raw_name| {
-            let res = {
+            let (res, hidden) = {
                 let mut s = state.borrow_mut();
-                if s.is_passphrase_active() {
-                    s.haptics.strong_click();
-                    Err(anyhow::anyhow!(
-                        "Exit hidden wallet to add persistent accounts"
-                    ))
-                } else {
-                    match s.store.add_account(raw_name.as_str()) {
-                        Ok(new_idx) => {
-                            s.store.active_account = new_idx;
-                            s.save_store();
-                            s.haptics.double_click();
-                            Ok(new_idx)
-                        }
-                        Err(e) => {
-                            s.haptics.strong_click();
-                            Err(e)
-                        }
+                let hidden = s.is_passphrase_active();
+                match s.create_account(raw_name.as_str()) {
+                    Ok(new_idx) => {
+                        s.haptics.double_click();
+                        (Ok(new_idx), hidden)
+                    }
+                    Err(e) => {
+                        s.haptics.strong_click();
+                        (Err(e), hidden)
                     }
                 }
             };
@@ -59,9 +53,15 @@ pub fn init(state: StoredValue<AppState>) {
             let acc = ui.global::<AccountsState>();
             match res {
                 Ok(idx) => {
+                    ui.global::<WalletState>().set_status_banner("".into());
                     acc.set_new_account_name("".into());
                     acc.set_status_is_error(false);
-                    acc.set_status_message(format!("Created account #{idx}").into());
+                    let msg = if hidden {
+                        format!("Created session account #{idx} (RAM only)")
+                    } else {
+                        format!("Created account #{idx}")
+                    };
+                    acc.set_status_message(msg.into());
                     refresh(state);
                     crate::home::refresh_home(state);
                 }
@@ -101,15 +101,14 @@ pub fn refresh(state: StoredValue<AppState>) {
         let net = s.network();
         let active = s.active_account();
         let rows: Vec<AccountItem> = s
-            .store
-            .accounts
-            .iter()
-            .map(|a| AccountItem {
-                index: a.index as i32,
-                name: a.name.clone().into(),
-                path: net.account_path_string(a.index).into(),
-                fingerprint: s.cached_fingerprint(net, a.index).unwrap_or_default().into(),
-                active: a.index == active,
+            .accounts_list()
+            .into_iter()
+            .map(|(index, name)| AccountItem {
+                index: index as i32,
+                name: name.into(),
+                path: net.account_path_string(index).into(),
+                fingerprint: s.cached_fingerprint(net, index).unwrap_or_default().into(),
+                active: index == active,
             })
             .collect();
         (s.ui(), rows)
@@ -126,12 +125,7 @@ fn export_all_accounts(state: StoredValue<AppState>) -> anyhow::Result<()> {
         // Load master key once to derive every named account in a single SE call,
         // populating xpub_cache so subsequent Receive/Pair views avoid re-derivation.
         let master = load_master_key(&s.security, s.passphrase(), net)?;
-        let account_list: Vec<(u32, String)> = s
-            .store
-            .accounts
-            .iter()
-            .map(|a| (a.index, a.name.clone()))
-            .collect();
+        let account_list = s.accounts_list();
         let mut items = Vec::with_capacity(account_list.len());
         let mut fp_updates = Vec::new();
         let mut xpub_updates = Vec::with_capacity(account_list.len());

@@ -63,7 +63,7 @@ pub fn refresh(state: StoredValue<AppState>) {
         let mut s = state.borrow_mut();
         let net = s.network();
         let acct = s.active_account();
-        let name = s.store.account_name(acct);
+        let name = s.account_name(acct);
         let pass_active = s.is_passphrase_active();
         let path = net.account_path_string(acct);
         let result = s.account_xpub(net, acct).map(|xpub| {
@@ -85,14 +85,14 @@ pub fn refresh(state: StoredValue<AppState>) {
     match res {
         Ok((path, fp, xpub_str, qr_text)) => {
             let qr = render_qr_image(qr_text.as_bytes()).unwrap_or_default();
-            let preview = if xpub_str.len() > 28 {
+            let preview = if raw_mode || xpub_str.len() <= 28 {
+                xpub_str
+            } else {
                 format!(
                     "{}…{}",
                     &xpub_str[..16],
                     &xpub_str[xpub_str.len() - 12..]
                 )
-            } else {
-                xpub_str
             };
             ps.set_status_is_error(false);
             ps.set_status_message("".into());
@@ -118,7 +118,7 @@ fn save_active_account(state: StoredValue<AppState>) -> anyhow::Result<()> {
         let mut s = state.borrow_mut();
         let net = s.network();
         let acct = s.active_account();
-        let name = s.store.account_name(acct);
+        let name = s.account_name(acct);
         let pass_active = s.is_passphrase_active();
         let xpub = s.account_xpub(net, acct)?;
         let item = AccountExportItem {

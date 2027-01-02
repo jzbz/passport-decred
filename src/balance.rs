@@ -72,7 +72,7 @@ pub fn apply_text(state: StoredValue<AppState>, text: &str, default_via: &str) -
             Some((acct, idx)) => format!(
                 "Balance updated ({}): {dcr} · {} receive address #{idx}",
                 target_net.display_name(),
-                s.store.account_name(acct)
+                s.account_name(acct)
             ),
             None => format!("Balance updated ({}): {dcr}", target_net.display_name()),
         }

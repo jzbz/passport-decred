@@ -10,7 +10,6 @@ use passport_decred_core::protocol::chunk_address;
 use slint_keyos_platform::slint::{ComponentHandle, Image};
 use slint_keyos_platform::StoredValue;
 
-use crate::keys::derive_receive_address;
 use crate::qr::render_qr_image;
 use crate::state::AppState;
 use crate::{Navigate, ReceiveState};
@@ -62,8 +61,7 @@ pub fn refresh(state: StoredValue<AppState>) {
         let idx = s.receive_index(net, acct);
         let path = net.address_path_string(acct, 0, idx);
         let result = s
-            .account_xpub(net, acct)
-            .and_then(|xpub| derive_receive_address(&s.secp, &xpub, idx))
+            .receive_address(net, acct, idx)
             .map(|addr| (idx, path, addr));
         (s.ui(), result)
     };

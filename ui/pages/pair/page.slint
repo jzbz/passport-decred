@@ -25,7 +25,10 @@ export component PairPage inherits Rectangle {
 
             PageHeader {
                 title: "Pair Watch-Only Wallet";
-                subtitle: WalletState.account-name + " · " + PairState.derivation-path + " · " + PairState.fingerprint;
+                subtitle: WalletState.account-name
+                    + " · "
+                    + PairState.derivation-path
+                    + (PairState.fingerprint != "" ? (" · " + PairState.fingerprint) : "");
                 back-clicked => {
                     Navigate.backward();
                 }
