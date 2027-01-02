@@ -7,18 +7,24 @@
 //! Wire compatibility is pinned against `dcr-koban` (`crates/koban-hw/src/passport.rs`)
 //! and `dcr-rs` `0.7.0` (`airgap::FORMAT_VERSION == 3`).
 
+use core::fmt::Write as _;
+
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
 use dcr_rs::airgap::{decode_sign_request, ReviewSummary, SignRequest, FORMAT_VERSION};
-use dcr_rs::blake256::sum256;
 use dcr_rs::hd::{ExtPrivKey, ExtPubKey, BRANCH_EXTERNAL, BRANCH_INTERNAL, HARDENED};
-use dcr_rs::{Address, Network};
+use dcr_rs::message::{
+    message_hash as dcr_message_hash, sign_message as dcr_sign_message,
+    verify_message as dcr_verify_message, COMPACT_SIGNATURE_LEN,
+};
+use dcr_rs::{Address, Network, ATOMS_PER_DCR};
 use hmac::{Hmac, KeyInit, Mac};
-use minicbor::{Decode, Encode};
-use secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
-use secp256k1::{All, Message as SecpMessage, PublicKey, Secp256k1};
+use minicbor::data::Type as CborType;
+use minicbor::{Decoder, Encode};
+use secp256k1::{All, Secp256k1};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use zeroize::Zeroize;
 
 /// Permanent 16-byte KeyOS `app-id` (`"Decred Passport\0"`).
 ///
@@ -50,11 +56,16 @@ pub const MAX_BALANCE_BYTES: usize = 2048;
 /// Maximum canonical Decred `OP_RETURN` data payload length (`dcrd` `MaxDataCarrierSize`).
 pub const MAX_OP_RETURN_BYTES: usize = 256;
 /// Device-side caps bounding Slint UI widget allocation and signing CPU on ARMv7.
+pub const MAX_ACCOUNTS: usize = 32;
 pub const MAX_DEVICE_INPUTS: usize = 64;
 pub const MAX_DEVICE_OUTPUTS: usize = 64;
 
-/// Standard Decred signed-message header (`dcrd` / `dcrwallet` / `dcr-purse`).
-const DECRED_MSG_MAGIC: &[u8] = b"Decred Signed Message:\n";
+const MAX_CBOR_MAP_ENTRIES: u64 = 16;
+const MAX_CBOR_SKIP_DEPTH: usize = 4;
+const MAX_CBOR_SKIP_ITEMS: usize = 16;
+const MAX_MESSAGE_HEX_PREVIEW_BYTES: usize = 256;
+const MAX_BALANCE_LINES: usize = 32;
+const MAX_SUPPLY_ATOMS: u64 = 21_000_000 * (ATOMS_PER_DCR as u64);
 
 /// Supported Decred networks on Passport Prime.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -129,9 +140,10 @@ pub fn derive_app_seed_from_master_entropy(master_entropy: &[u8]) -> [u8; 32] {
     let mut mac = <HmacSha256 as KeyInit>::new_from_slice(&APP_ID_BYTES)
         .expect("16-byte APP_ID_BYTES is always a valid HMAC key");
     mac.update(master_entropy);
-    let out = mac.finalize().into_bytes();
+    let mut out = mac.finalize().into_bytes();
     let mut arr = [0u8; 32];
     arr.copy_from_slice(&out);
+    out.as_mut_slice().zeroize();
     arr
 }
 
@@ -214,8 +226,218 @@ impl AccountExportPackage {
     }
 }
 
+/// Zero-allocation bounded CBOR item skipper used for unknown additive map
+/// values. Prevents `minicbor::Decoder::skip()` from allocating an unbounded
+/// heap `Vec` on deeply nested indefinite containers.
+fn skip_cbor_bounded(d: &mut Decoder<'_>, budget: &mut usize) -> Result<(), String> {
+    #[derive(Clone, Copy)]
+    enum Frame {
+        Definite(u64),
+        ArrayIndef,
+        MapIndefKey,
+        MapIndefVal,
+    }
+
+    let take_item = |b: &mut usize| -> Result<(), String> {
+        if *b == 0 {
+            return Err("CBOR skip budget exceeded".to_string());
+        }
+        *b -= 1;
+        Ok(())
+    };
+
+    let mut containers_opened = 0usize;
+    let mut stack = [Frame::Definite(0); MAX_CBOR_SKIP_DEPTH];
+    stack[0] = Frame::Definite(1);
+    let mut depth = 1usize;
+
+    while depth > 0 {
+        let top = stack[depth - 1];
+        let ty = d.datatype().map_err(|e| format!("bad CBOR type: {e}"))?;
+        if ty == CborType::Break {
+            match top {
+                Frame::ArrayIndef | Frame::MapIndefKey => {
+                    d.set_position(d.position() + 1);
+                    depth -= 1;
+                    continue;
+                }
+                Frame::Definite(_) | Frame::MapIndefVal => {
+                    return Err("unexpected CBOR break".to_string());
+                }
+            }
+        }
+
+        match &mut stack[depth - 1] {
+            Frame::Definite(rem) => {
+                *rem -= 1;
+                if *rem == 0 {
+                    depth -= 1;
+                }
+            }
+            Frame::ArrayIndef => {}
+            Frame::MapIndefKey => stack[depth - 1] = Frame::MapIndefVal,
+            Frame::MapIndefVal => stack[depth - 1] = Frame::MapIndefKey,
+        }
+
+        loop {
+            take_item(budget)?;
+            let item_ty = d.datatype().map_err(|e| format!("bad CBOR item: {e}"))?;
+            match item_ty {
+                CborType::Tag => {
+                    d.tag().map_err(|e| format!("bad CBOR tag: {e}"))?;
+                    continue;
+                }
+                CborType::Bool => {
+                    d.bool().map_err(|e| format!("bad CBOR bool: {e}"))?;
+                }
+                CborType::Null => {
+                    d.null().map_err(|e| format!("bad CBOR null: {e}"))?;
+                }
+                CborType::Undefined => {
+                    d.undefined().map_err(|e| format!("bad CBOR undef: {e}"))?;
+                }
+                CborType::U8 | CborType::U16 | CborType::U32 | CborType::U64 => {
+                    d.u64().map_err(|e| format!("bad CBOR uint: {e}"))?;
+                }
+                CborType::I8 | CborType::I16 | CborType::I32 | CborType::I64 | CborType::Int => {
+                    d.int().map_err(|e| format!("bad CBOR int: {e}"))?;
+                }
+                CborType::F16 => {
+                    let end = d
+                        .position()
+                        .checked_add(3)
+                        .filter(|&end| end <= d.input().len())
+                        .ok_or_else(|| "truncated CBOR f16".to_string())?;
+                    d.set_position(end);
+                }
+                CborType::F32 => {
+                    d.f32().map_err(|e| format!("bad CBOR f32: {e}"))?;
+                }
+                CborType::F64 => {
+                    d.f64().map_err(|e| format!("bad CBOR f64: {e}"))?;
+                }
+                CborType::Simple => {
+                    d.simple().map_err(|e| format!("bad CBOR simple: {e}"))?;
+                }
+                CborType::Bytes => {
+                    d.bytes().map_err(|e| format!("bad CBOR bytes: {e}"))?;
+                }
+                CborType::String => {
+                    d.str().map_err(|e| format!("bad CBOR str: {e}"))?;
+                }
+                CborType::Array => {
+                    containers_opened += 1;
+                    if containers_opened > MAX_CBOR_SKIP_DEPTH {
+                        return Err("CBOR skip nesting too deep".to_string());
+                    }
+                    let n = d
+                        .array()
+                        .map_err(|e| format!("bad CBOR array: {e}"))?
+                        .ok_or_else(|| "unexpected indefinite CBOR array".to_string())?;
+                    if n > 0 {
+                        if depth >= MAX_CBOR_SKIP_DEPTH {
+                            return Err("CBOR skip nesting too deep".to_string());
+                        }
+                        stack[depth] = Frame::Definite(n);
+                        depth += 1;
+                    }
+                }
+                CborType::ArrayIndef => {
+                    containers_opened += 1;
+                    if containers_opened > MAX_CBOR_SKIP_DEPTH || depth >= MAX_CBOR_SKIP_DEPTH {
+                        return Err("CBOR skip nesting too deep".to_string());
+                    }
+                    let _ = d.array().map_err(|e| format!("bad CBOR array: {e}"))?;
+                    stack[depth] = Frame::ArrayIndef;
+                    depth += 1;
+                }
+                CborType::Map => {
+                    containers_opened += 1;
+                    if containers_opened > MAX_CBOR_SKIP_DEPTH {
+                        return Err("CBOR skip nesting too deep".to_string());
+                    }
+                    let n = d
+                        .map()
+                        .map_err(|e| format!("bad CBOR map: {e}"))?
+                        .ok_or_else(|| "unexpected indefinite CBOR map".to_string())?;
+                    let items = n
+                        .checked_mul(2)
+                        .ok_or_else(|| "CBOR map size overflow".to_string())?;
+                    if items > 0 {
+                        if depth >= MAX_CBOR_SKIP_DEPTH {
+                            return Err("CBOR skip nesting too deep".to_string());
+                        }
+                        stack[depth] = Frame::Definite(items);
+                        depth += 1;
+                    }
+                }
+                CborType::MapIndef => {
+                    containers_opened += 1;
+                    if containers_opened > MAX_CBOR_SKIP_DEPTH || depth >= MAX_CBOR_SKIP_DEPTH {
+                        return Err("CBOR skip nesting too deep".to_string());
+                    }
+                    let _ = d.map().map_err(|e| format!("bad CBOR map: {e}"))?;
+                    stack[depth] = Frame::MapIndefKey;
+                    depth += 1;
+                }
+                _ => return Err("unsupported CBOR item in skipped field".to_string()),
+            }
+            break;
+        }
+    }
+    Ok(())
+}
+
+enum CborContainer {
+    Array(u64),
+    Map(u64),
+}
+
+/// Begin decoding a `minicbor` struct encoded either as a definite CBOR array
+/// (`minicbor::Encode` default) or a definite CBOR integer-keyed map. Refuses
+/// indefinite-length top-level containers and oversized headers.
+fn begin_definite_cbor_struct(d: &mut Decoder<'_>, label: &str) -> Result<CborContainer, String> {
+    let ty = d.datatype().map_err(|e| format!("bad {label} CBOR: {e}"))?;
+    match ty {
+        CborType::Array => {
+            let len = d
+                .array()
+                .map_err(|e| format!("bad {label} CBOR: {e}"))?
+                .ok_or_else(|| format!("indefinite CBOR array not allowed in {label}"))?;
+            if len > MAX_CBOR_MAP_ENTRIES {
+                return Err(format!("{label} CBOR array has too many elements ({len})"));
+            }
+            Ok(CborContainer::Array(len))
+        }
+        CborType::Map => {
+            let len = d
+                .map()
+                .map_err(|e| format!("bad {label} CBOR: {e}"))?
+                .ok_or_else(|| format!("indefinite CBOR map not allowed in {label}"))?;
+            if len > MAX_CBOR_MAP_ENTRIES {
+                return Err(format!("{label} CBOR map has too many entries ({len})"));
+            }
+            Ok(CborContainer::Map(len))
+        }
+        _ => Err(format!(
+            "unexpected CBOR top-level type in {label} (expected definite array or map)"
+        )),
+    }
+}
+
+fn mark_cbor_key(seen: &mut u64, key: u64, label: &str) -> Result<(), String> {
+    if key < 64 {
+        let bit = 1u64 << key;
+        if (*seen & bit) != 0 {
+            return Err(format!("duplicate CBOR key {key} in {label}"));
+        }
+        *seen |= bit;
+    }
+    Ok(())
+}
+
 /// Compact CBOR v1 payload wrapped in `UR:DCR-ACCOUNT/...` for QR pairing.
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode)]
 pub struct AccountQrPayload {
     #[n(0)]
     pub version: u8,
@@ -265,15 +487,112 @@ impl AccountQrPayload {
         if bytes.len() > 2048 {
             return Err("account payload too large".to_string());
         }
-        let mut d = minicbor::Decoder::new(bytes);
-        let payload: Self = d.decode().map_err(|e| format!("bad account CBOR: {e}"))?;
+        let mut d = Decoder::new(bytes);
+        let container = begin_definite_cbor_struct(&mut d, "account payload")?;
+        let count = match container {
+            CborContainer::Array(n) | CborContainer::Map(n) => n,
+        };
+        let mut seen = 0u64;
+        let mut skip_budget = MAX_CBOR_SKIP_ITEMS;
+
+        let mut version = None;
+        let mut network = None;
+        let mut account = None;
+        let mut name = None;
+        let mut xpub = None;
+        let mut fingerprint = None;
+        let mut passphrase_active = None;
+        let mut device = None;
+
+        for slot in 0..count {
+            let key = match container {
+                CborContainer::Array(_) => slot,
+                CborContainer::Map(_) => {
+                    let k = d
+                        .u64()
+                        .map_err(|e| format!("bad account CBOR map key: {e}"))?;
+                    mark_cbor_key(&mut seen, k, "account payload")?;
+                    k
+                }
+            };
+            match key {
+                0 => {
+                    version = Some(
+                        d.u8()
+                            .map_err(|e| format!("bad account CBOR version: {e}"))?,
+                    )
+                }
+                1 => {
+                    network = Some(
+                        d.str()
+                            .map_err(|e| format!("bad account CBOR network: {e}"))?
+                            .to_string(),
+                    )
+                }
+                2 => {
+                    account = Some(
+                        d.u32()
+                            .map_err(|e| format!("bad account CBOR index: {e}"))?,
+                    )
+                }
+                3 => {
+                    name = Some(
+                        d.str()
+                            .map_err(|e| format!("bad account CBOR name: {e}"))?
+                            .to_string(),
+                    )
+                }
+                4 => {
+                    xpub = Some(
+                        d.str()
+                            .map_err(|e| format!("bad account CBOR xpub: {e}"))?
+                            .to_string(),
+                    )
+                }
+                5 => {
+                    let raw = d
+                        .bytes()
+                        .map_err(|e| format!("bad account CBOR fingerprint: {e}"))?;
+                    let fp: [u8; 4] = raw
+                        .try_into()
+                        .map_err(|_| "account CBOR fingerprint must be 4 bytes".to_string())?;
+                    fingerprint = Some(fp);
+                }
+                6 => {
+                    passphrase_active = Some(
+                        d.bool()
+                            .map_err(|e| format!("bad account CBOR passphrase flag: {e}"))?,
+                    )
+                }
+                7 => {
+                    device = Some(
+                        d.str()
+                            .map_err(|e| format!("bad account CBOR device: {e}"))?
+                            .to_string(),
+                    )
+                }
+                _ => skip_cbor_bounded(&mut d, &mut skip_budget)?,
+            }
+        }
         if d.position() != bytes.len() {
             return Err("trailing bytes after account payload".to_string());
         }
-        if payload.version != ACCOUNT_FORMAT_VERSION {
-            return Err(format!("unsupported account payload version {}", payload.version));
+        let version = version.ok_or_else(|| "missing account payload version".to_string())?;
+        if version != ACCOUNT_FORMAT_VERSION {
+            return Err(format!("unsupported account payload version {version}"));
         }
-        Ok(payload)
+        Ok(Self {
+            version,
+            network: network.ok_or_else(|| "missing account payload network".to_string())?,
+            account: account.ok_or_else(|| "missing account payload index".to_string())?,
+            name: name.ok_or_else(|| "missing account payload name".to_string())?,
+            xpub: xpub.ok_or_else(|| "missing account payload xpub".to_string())?,
+            fingerprint: fingerprint
+                .ok_or_else(|| "missing account payload fingerprint".to_string())?,
+            passphrase_active: passphrase_active
+                .ok_or_else(|| "missing account payload passphrase flag".to_string())?,
+            device: device.ok_or_else(|| "missing account payload device".to_string())?,
+        })
     }
 
     pub fn to_ur_string(&self) -> Result<String, String> {
@@ -488,39 +807,86 @@ pub fn classify_tx_outputs(
     })
 }
 
-/// Collect displayable canonical `OP_RETURN` outputs from a validated [`SignRequest`].
-pub fn extract_op_returns(req: &SignRequest) -> Vec<OpReturnView> {
-    let mut out = Vec::new();
-    for o in &req.outputs {
-        if o.is_change || o.value != 0 {
-            continue;
-        }
-        if let Some(payload) = parse_op_return_script(o.version, &o.pk_script) {
-            let is_safe_ascii =
-                !payload.is_empty() && payload.iter().all(|&b| (0x20..=0x7e).contains(&b));
-            let (kind_label, display) = if payload.is_empty() {
-                ("EMPTY", "(empty)".to_string())
-            } else if is_safe_ascii {
-                (
-                    "ASCII",
-                    String::from_utf8(payload.clone()).unwrap_or_default(),
-                )
-            } else {
-                ("HEX", encode_hex_lower(&payload))
-            };
-            out.push(OpReturnView {
-                header: format!(
-                    "OP_RETURN DATA ({kind_label} · {} B · 0.0000 DCR)",
-                    payload.len()
-                ),
-                display,
-                is_utf8: is_safe_ascii,
-                is_non_standard: false,
-                byte_len: payload.len(),
-            });
+/// Estimate the full broadcast-serialized byte size of a signed P2PKH Decred
+/// transaction directly from `req` (accounting for actual output script sizes
+/// such as large `OP_RETURN` payloads).
+pub fn estimate_signed_tx_bytes(req: &SignRequest) -> usize {
+    const EST_P2PKH_SIG_SCRIPT_LEN: usize = 107; // 1 + 72 (DER sig + sighash) + 1 + 33 (pubkey)
+    const fn varint_len(v: usize) -> usize {
+        if v < 0xfd {
+            1
+        } else if v <= 0xffff {
+            3
+        } else {
+            5
         }
     }
-    out
+
+    let n_in = req.inputs.len();
+    let n_out = req.outputs.len();
+    let outputs_bytes: usize = req
+        .outputs
+        .iter()
+        .map(|o| 8 + 2 + varint_len(o.pk_script.len()) + o.pk_script.len())
+        .sum();
+    let prefix = 4 + varint_len(n_in) + n_in * 41 + varint_len(n_out) + outputs_bytes + 8;
+    let witness = varint_len(n_in) + n_in * (16 + 1 + EST_P2PKH_SIG_SCRIPT_LEN);
+    prefix + witness
+}
+
+/// High-fee warning threshold: > 0.1 DCR absolute, or > 0.01 DCR when either
+/// the fee exceeds 5% of the external sent amount or `sent == 0` (self-transfer
+/// consolidation / 0-DCR `OP_RETURN` timestamp transactions).
+pub fn fee_is_worrying(fee: i64, recipients: &[(String, i64)]) -> bool {
+    const ABS_THRESHOLD: i64 = 10_000_000; // 0.1 DCR
+    const MIN_FOR_PCT: i64 = 1_000_000; // 0.01 DCR
+    if fee > ABS_THRESHOLD {
+        return true;
+    }
+    let sent: i128 = recipients.iter().map(|(_, a)| i128::from(*a)).sum();
+    i128::from(fee) > i128::from(MIN_FOR_PCT) && i128::from(fee) * 20 > sent
+}
+
+/// Summarize non-default lock-time or expiry fields for the review screen.
+pub fn locktime_expiry_warning(summary: &ReviewSummary) -> Option<String> {
+    let mut parts = Vec::new();
+    if summary.lock_time != 0 && summary.has_nonfinal_sequence {
+        let kind = if summary.lock_time < 500_000_000 {
+            format!("block {}", summary.lock_time)
+        } else {
+            format!("{} (ts {})", format_unix_utc(u64::from(summary.lock_time)), summary.lock_time)
+        };
+        parts.push(format!("Locked until {kind}"));
+    }
+    if summary.expiry != 0 {
+        parts.push(format!("Expires at block {}", summary.expiry));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
+/// Pure-integer civil UTC date-time formatter (`YYYY-MM-DD HH:MM UTC`, Howard
+/// Hinnant's `civil_from_days` algorithm) for lock-time display.
+fn format_unix_utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3600;
+    let min = (rem % 3600) / 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}-{m:02}-{d:02} {hour:02}:{min:02} UTC")
 }
 
 /// Verify optional wire network ID from CBOR slot 8 against the active device network.
@@ -583,39 +949,6 @@ fn describe_tx_decode_failure(bytes: &[u8], err: dcr_rs::Error) -> String {
     format!("Invalid transaction package: {err}")
 }
 
-/// High-fee warning threshold: > 0.1 DCR absolute, or > 5% of sent amount
-/// when fee exceeds 0.01 DCR.
-pub fn fee_is_worrying(fee: i64, recipients: &[(String, i64)]) -> bool {
-    const ABS_THRESHOLD: i64 = 10_000_000; // 0.1 DCR
-    const MIN_FOR_PCT: i64 = 1_000_000; // 0.01 DCR
-    if fee > ABS_THRESHOLD {
-        return true;
-    }
-    let sent: i128 = recipients.iter().map(|(_, a)| i128::from(*a)).sum();
-    i128::from(fee) > i128::from(MIN_FOR_PCT) && sent > 0 && i128::from(fee) * 20 > sent
-}
-
-/// Summarize non-default lock-time or expiry fields for the review screen.
-pub fn locktime_expiry_warning(summary: &ReviewSummary) -> Option<String> {
-    let mut parts = Vec::new();
-    if summary.lock_time != 0 && summary.has_nonfinal_sequence {
-        let kind = if summary.lock_time < 500_000_000 {
-            format!("block {}", summary.lock_time)
-        } else {
-            format!("timestamp {}", summary.lock_time)
-        };
-        parts.push(format!("Locked until {kind}"));
-    }
-    if summary.expiry != 0 {
-        parts.push(format!("Expires at block {}", summary.expiry));
-    }
-    if parts.is_empty() {
-        None
-    } else {
-        Some(parts.join(" · "))
-    }
-}
-
 /// Format atoms (`1e8 = 1 DCR`) as a human-readable DCR string (minimum 4dp,
 /// full 8dp precision when non-zero digits appear beyond 4dp).
 pub fn format_dcr_atoms(atoms: i64) -> String {
@@ -636,7 +969,7 @@ pub fn format_dcr_atoms(atoms: i64) -> String {
 // ---------------------------------------------------------------------------
 
 /// Air-gapped Decred message signing request (`UR:DCR-SIGN-MESSAGE/...` or `*.dcrmsg`).
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode)]
 pub struct SignMessageRequest {
     #[n(0)]
     pub version: u8,
@@ -657,7 +990,7 @@ pub struct SignMessageRequest {
 }
 
 /// Air-gapped Decred signed-message response (`UR:DCR-SIGNATURE/...` or `*-signed.dcrmsg`).
-#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+#[derive(Clone, Debug, PartialEq, Eq, Encode)]
 pub struct SignMessageResponse {
     #[n(0)]
     pub version: u8,
@@ -716,11 +1049,121 @@ impl SignMessageRequest {
                 bytes.len()
             ));
         }
-        let mut d = minicbor::Decoder::new(bytes);
-        let req: Self = d.decode().map_err(|e| format!("bad message request CBOR: {e}"))?;
+        let mut d = Decoder::new(bytes);
+        let container = begin_definite_cbor_struct(&mut d, "message request")?;
+        let count = match container {
+            CborContainer::Array(n) | CborContainer::Map(n) => n,
+        };
+        let mut seen = 0u64;
+        let mut skip_budget = MAX_CBOR_SKIP_ITEMS;
+
+        let mut version = None;
+        let mut network = None;
+        let mut account = None;
+        let mut branch = None;
+        let mut index = None;
+        let mut account_fp = None;
+        let mut message = None;
+        let mut expected_address = None;
+
+        for slot in 0..count {
+            let key = match container {
+                CborContainer::Array(_) => slot,
+                CborContainer::Map(_) => {
+                    let k = d
+                        .u64()
+                        .map_err(|e| format!("bad message request CBOR key: {e}"))?;
+                    mark_cbor_key(&mut seen, k, "message request")?;
+                    k
+                }
+            };
+            match key {
+                0 => {
+                    version = Some(
+                        d.u8()
+                            .map_err(|e| format!("bad message request version: {e}"))?,
+                    )
+                }
+                1 => {
+                    network = Some(
+                        d.str()
+                            .map_err(|e| format!("bad message request network: {e}"))?
+                            .to_string(),
+                    )
+                }
+                2 => {
+                    account = Some(
+                        d.u32()
+                            .map_err(|e| format!("bad message request account: {e}"))?,
+                    )
+                }
+                3 => {
+                    branch = Some(
+                        d.u32()
+                            .map_err(|e| format!("bad message request branch: {e}"))?,
+                    )
+                }
+                4 => {
+                    index = Some(
+                        d.u32()
+                            .map_err(|e| format!("bad message request index: {e}"))?,
+                    )
+                }
+                5 => {
+                    if d.datatype().map_err(|e| format!("bad account_fp: {e}"))? == CborType::Null {
+                        d.null().map_err(|e| format!("bad account_fp null: {e}"))?;
+                    } else {
+                        let raw = d
+                            .bytes()
+                            .map_err(|e| format!("bad message request account_fp: {e}"))?;
+                        let fp: [u8; 4] = raw
+                            .try_into()
+                            .map_err(|_| "message request account_fp must be 4 bytes".to_string())?;
+                        account_fp = Some(fp);
+                    }
+                }
+                6 => {
+                    let s = d
+                        .str()
+                        .map_err(|e| format!("bad message request text: {e}"))?;
+                    if s.len() > MAX_MESSAGE_BYTES {
+                        return Err(format!(
+                            "Message too large ({} bytes; max {MAX_MESSAGE_BYTES})",
+                            s.len()
+                        ));
+                    }
+                    message = Some(s.to_string());
+                }
+                7 => {
+                    if d.datatype().map_err(|e| format!("bad expected_address: {e}"))?
+                        == CborType::Null
+                    {
+                        d.null()
+                            .map_err(|e| format!("bad expected_address null: {e}"))?;
+                    } else {
+                        expected_address = Some(
+                            d.str()
+                                .map_err(|e| format!("bad expected_address: {e}"))?
+                                .to_string(),
+                        );
+                    }
+                }
+                _ => skip_cbor_bounded(&mut d, &mut skip_budget)?,
+            }
+        }
         if d.position() != bytes.len() {
             return Err("trailing bytes after message request".to_string());
         }
+        let req = Self {
+            version: version.ok_or_else(|| "missing message request version".to_string())?,
+            network: network.ok_or_else(|| "missing message request network".to_string())?,
+            account: account.ok_or_else(|| "missing message request account".to_string())?,
+            branch: branch.ok_or_else(|| "missing message request branch".to_string())?,
+            index: index.ok_or_else(|| "missing message request index".to_string())?,
+            account_fp,
+            message: message.ok_or_else(|| "missing message request text".to_string())?,
+            expected_address,
+        };
         req.validate()?;
         Ok(req)
     }
@@ -741,21 +1184,92 @@ impl SignMessageResponse {
         if bytes.len() > MAX_DCRMSG_BYTES {
             return Err("Message response too large".to_string());
         }
-        let mut d = minicbor::Decoder::new(bytes);
-        let resp: Self = d.decode().map_err(|e| format!("bad message response CBOR: {e}"))?;
+        let mut d = Decoder::new(bytes);
+        let container = begin_definite_cbor_struct(&mut d, "message response")?;
+        let count = match container {
+            CborContainer::Array(n) | CborContainer::Map(n) => n,
+        };
+        let mut seen = 0u64;
+        let mut skip_budget = MAX_CBOR_SKIP_ITEMS;
+
+        let mut version = None;
+        let mut network = None;
+        let mut address = None;
+        let mut signature = None;
+        let mut account_fp = None;
+
+        for slot in 0..count {
+            let key = match container {
+                CborContainer::Array(_) => slot,
+                CborContainer::Map(_) => {
+                    let k = d
+                        .u64()
+                        .map_err(|e| format!("bad message response CBOR key: {e}"))?;
+                    mark_cbor_key(&mut seen, k, "message response")?;
+                    k
+                }
+            };
+            match key {
+                0 => {
+                    version = Some(
+                        d.u8()
+                            .map_err(|e| format!("bad message response version: {e}"))?,
+                    )
+                }
+                1 => {
+                    network = Some(
+                        d.str()
+                            .map_err(|e| format!("bad message response network: {e}"))?
+                            .to_string(),
+                    )
+                }
+                2 => {
+                    address = Some(
+                        d.str()
+                            .map_err(|e| format!("bad message response address: {e}"))?
+                            .to_string(),
+                    )
+                }
+                3 => {
+                    let raw = d
+                        .bytes()
+                        .map_err(|e| format!("bad message response signature: {e}"))?;
+                    if raw.len() != COMPACT_SIGNATURE_LEN {
+                        return Err(format!(
+                            "invalid compact signature length {} (expected {COMPACT_SIGNATURE_LEN})",
+                            raw.len()
+                        ));
+                    }
+                    signature = Some(raw.to_vec());
+                }
+                4 => {
+                    let raw = d
+                        .bytes()
+                        .map_err(|e| format!("bad message response account_fp: {e}"))?;
+                    let fp: [u8; 4] = raw
+                        .try_into()
+                        .map_err(|_| "message response account_fp must be 4 bytes".to_string())?;
+                    account_fp = Some(fp);
+                }
+                _ => skip_cbor_bounded(&mut d, &mut skip_budget)?,
+            }
+        }
         if d.position() != bytes.len() {
             return Err("trailing bytes after message response".to_string());
         }
-        if resp.version != MESSAGE_FORMAT_VERSION {
-            return Err(format!("unsupported message response version {}", resp.version));
+        let version = version.ok_or_else(|| "missing message response version".to_string())?;
+        if version != MESSAGE_FORMAT_VERSION {
+            return Err(format!("unsupported message response version {version}"));
         }
-        if resp.signature.len() != 65 {
-            return Err(format!(
-                "invalid compact signature length {} (expected 65)",
-                resp.signature.len()
-            ));
-        }
-        Ok(resp)
+        Ok(Self {
+            version,
+            network: network.ok_or_else(|| "missing message response network".to_string())?,
+            address: address.ok_or_else(|| "missing message response address".to_string())?,
+            signature: signature
+                .ok_or_else(|| "missing message response signature".to_string())?,
+            account_fp: account_fp
+                .ok_or_else(|| "missing message response account_fp".to_string())?,
+        })
     }
 }
 
@@ -773,6 +1287,8 @@ pub struct MessageReview {
     /// Lowercase hex of the signed UTF-8 message bytes when control/BiDi/non-ASCII
     /// characters are present (capped for UI display, empty for plain ASCII).
     pub message_hex: String,
+    /// True when `message_hex` was truncated to `MAX_MESSAGE_HEX_PREVIEW_BYTES`.
+    pub message_hex_truncated: bool,
     /// Exact UTF-8 byte length signed over the wire.
     pub byte_len: usize,
     pub has_non_ascii: bool,
@@ -797,6 +1313,9 @@ pub fn review_sign_message(
             active_network.display_name()
         ));
     }
+    if account_xpub.network != req_net.as_dcr_network() {
+        return Err("Account key network does not match message request.".to_string());
+    }
     if let Some(fp) = req.account_fp {
         if account_xpub.fingerprint() != fp {
             return Err(
@@ -804,10 +1323,10 @@ pub fn review_sign_message(
             );
         }
     }
-    let derived_pub = account_xpub
-        .derive_path(secp, &[req.branch, req.index])
+    let derived_pk = account_xpub
+        .pubkey_at(secp, req.branch, req.index)
         .map_err(|e| format!("key derivation failed: {e}"))?;
-    let derived_addr = derived_pub.p2pkh_address();
+    let derived_addr = Address::from_pubkey(&derived_pk, req_net.as_dcr_network()).encode();
     if let Some(expected) = req.expected_address.as_deref() {
         if expected.trim() != derived_addr {
             return Err(format!(
@@ -817,7 +1336,7 @@ pub fn review_sign_message(
         }
     }
     let has_non_ascii = !req.message.is_ascii();
-    let has_bidi_or_invisible = req.message.chars().any(is_bidi_or_invisible_char);
+    let mut has_bidi_or_invisible = false;
     let mut has_control_chars = false;
     let mut display_message = String::with_capacity(req.message.len());
     let mut chars = req.message.chars().peekable();
@@ -830,25 +1349,28 @@ pub fn review_sign_message(
             has_control_chars = true;
             display_message.push_str("\\r");
         } else if is_bidi_or_invisible_char(c) {
-            display_message.push_str(&format!("\\u{{{:04X}}}", c as u32));
+            has_bidi_or_invisible = true;
+            let _ = write!(display_message, "\\u{{{:04X}}}", c as u32);
         } else if c.is_control() && c != '\n' && c != '\t' {
             has_control_chars = true;
-            display_message.push_str(&format!("\\x{:02X}", c as u32));
+            let _ = write!(display_message, "\\x{:02X}", c as u32);
         } else {
             display_message.push(c);
         }
     }
-    let message_hex = if has_control_chars || has_bidi_or_invisible || has_non_ascii {
-        let raw = req.message.as_bytes();
-        let shown = raw.len().min(256);
-        let mut h = encode_hex_lower(&raw[..shown]);
-        if raw.len() > shown {
-            h.push('…');
-        }
-        h
-    } else {
-        String::new()
-    };
+    let (message_hex, message_hex_truncated) =
+        if has_control_chars || has_bidi_or_invisible || has_non_ascii {
+            let raw = req.message.as_bytes();
+            let shown = raw.len().min(MAX_MESSAGE_HEX_PREVIEW_BYTES);
+            let truncated = raw.len() > shown;
+            let mut h = encode_hex_lower(&raw[..shown]);
+            if truncated {
+                h.push('…');
+            }
+            (h, truncated)
+        } else {
+            (String::new(), false)
+        };
     Ok(MessageReview {
         network: req_net,
         account: req.account,
@@ -856,6 +1378,7 @@ pub fn review_sign_message(
         address: derived_addr,
         message: display_message,
         message_hex,
+        message_hex_truncated,
         byte_len: req.message.len(),
         has_non_ascii,
         has_control_chars,
@@ -865,29 +1388,11 @@ pub fn review_sign_message(
 
 /// Compute the consensus Decred signed-message BLAKE-256 digest:
 /// `BLAKE-256(varint(len(MAGIC)) || MAGIC || varint(len(msg)) || msg)`.
+///
+/// Streams directly into `dcr-rs`'s zeroizing BLAKE-256 hasher with zero heap
+/// allocations.
 pub fn decred_message_digest(message: &str) -> [u8; 32] {
-    let msg_bytes = message.as_bytes();
-    let mut buf = Vec::with_capacity(DECRED_MSG_MAGIC.len() + msg_bytes.len() + 10);
-    write_compact_size(&mut buf, DECRED_MSG_MAGIC.len());
-    buf.extend_from_slice(DECRED_MSG_MAGIC);
-    write_compact_size(&mut buf, msg_bytes.len());
-    buf.extend_from_slice(msg_bytes);
-    sum256(&buf)
-}
-
-fn write_compact_size(buf: &mut Vec<u8>, len: usize) {
-    if len < 0xfd {
-        buf.push(len as u8);
-    } else if let Ok(v) = u16::try_from(len) {
-        buf.push(0xfd);
-        buf.extend_from_slice(&v.to_le_bytes());
-    } else if let Ok(v) = u32::try_from(len) {
-        buf.push(0xfe);
-        buf.extend_from_slice(&v.to_le_bytes());
-    } else {
-        buf.push(0xff);
-        buf.extend_from_slice(&(len as u64).to_le_bytes());
-    }
+    dcr_message_hash(message.as_bytes())
 }
 
 /// Sign a validated [`SignMessageRequest`] using the derived Decred key at
@@ -916,32 +1421,29 @@ pub fn sign_decred_message(
     let addr_priv = account_priv
         .address_key(secp, req.branch, req.index)
         .map_err(|e| format!("address derivation failed: {e}"))?;
-    let address = addr_priv.p2pkh_address(secp);
+    let pubkey_bytes = addr_priv.compressed_pubkey(secp);
+    let parsed_addr = Address::from_pubkey(&pubkey_bytes, req_net.as_dcr_network());
+    let address = parsed_addr.encode();
     if let Some(expected) = req.expected_address.as_deref() {
         if expected.trim() != address {
             return Err("Address mismatch — refusing to sign".to_string());
         }
     }
 
-    let digest = decred_message_digest(&req.message);
-    let msg = SecpMessage::from_digest(digest);
-    let rec_sig: RecoverableSignature = secp.sign_ecdsa_recoverable(&msg, &addr_priv.secret);
-    let (rec_id, compact_64) = rec_sig.serialize_compact();
-
-    // Standard compact recoverable header: 27 + 4 (compressed pubkey) + rec_id (0..=3).
-    let header = 27u8 + 4u8 + u8::try_from(rec_id.to_i32()).map_err(|_| "bad recovery id")?;
-    let mut sig65 = Vec::with_capacity(65);
-    sig65.push(header);
-    sig65.extend_from_slice(&compact_64);
+    let sig65 = dcr_sign_message(secp, &addr_priv.secret, req.message.as_bytes());
 
     // Self-verify before returning so a corrupted signature never leaves the device.
-    verify_decred_message_signature(secp, &address, &req.message, &sig65)?;
+    let verified = dcr_verify_message(secp, &parsed_addr, req.message.as_bytes(), &sig65)
+        .map_err(|e| format!("Signature self-verification failed: {e}"))?;
+    if !verified {
+        return Err("Recovered public key does not match signing address".to_string());
+    }
 
     Ok(SignMessageResponse {
         version: MESSAGE_FORMAT_VERSION,
         network: req_net.wire_name().to_string(),
         address,
-        signature: sig65,
+        signature: sig65.to_vec(),
         account_fp,
     })
 }
@@ -953,29 +1455,13 @@ pub fn verify_decred_message_signature(
     message: &str,
     sig65: &[u8],
 ) -> Result<(), String> {
-    if sig65.len() != 65 {
-        return Err("Signature must be 65 bytes".to_string());
-    }
-    let header = sig65[0];
-    if !(27..=34).contains(&header) {
-        return Err("Invalid compact signature header byte".to_string());
-    }
-    let compressed = header >= 31;
-    if !compressed {
-        return Err("Expected compressed-key compact signature".to_string());
-    }
-    let rec_id = RecoveryId::from_i32(i32::from(header - 31))
-        .map_err(|_| "Invalid signature recovery ID".to_string())?;
-    let rec_sig = RecoverableSignature::from_compact(&sig65[1..], rec_id)
-        .map_err(|_| "Malformed compact signature".to_string())?;
-    let digest = decred_message_digest(message);
-    let msg = SecpMessage::from_digest(digest);
-    let recovered: PublicKey = secp
-        .recover_ecdsa(&msg, &rec_sig)
-        .map_err(|_| "Signature public-key recovery failed".to_string())?;
+    let sig_arr: &[u8; COMPACT_SIGNATURE_LEN] = sig65
+        .try_into()
+        .map_err(|_| "Signature must be 65 bytes".to_string())?;
     let parsed_addr = Address::decode(address).map_err(|_| "Invalid Decred address".to_string())?;
-    let derived_addr = Address::from_pubkey(&recovered.serialize(), parsed_addr.network);
-    if derived_addr.encode() != address {
+    let ok = dcr_verify_message(secp, &parsed_addr, message.as_bytes(), sig_arr)
+        .map_err(|_| "Invalid compact Decred message signature".to_string())?;
+    if !ok {
         return Err("Recovered public key does not match address".to_string());
     }
     Ok(())
@@ -1020,7 +1506,16 @@ pub fn parse_balance_text(text: &str, default_via: &str) -> Result<BalancePayloa
     let mut account_fp = None;
     let mut next_index = None;
 
-    for line in text.lines().take(24) {
+    let mut non_empty_lines = 0usize;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        non_empty_lines += 1;
+        if non_empty_lines > MAX_BALANCE_LINES {
+            return Err("Balance payload has too many lines".to_string());
+        }
         if let Some((k, v)) = line.split_once('=') {
             match k.trim().to_ascii_lowercase().as_str() {
                 "dcr" => dcr = v.trim().to_string(),
@@ -1069,21 +1564,20 @@ pub fn parse_balance_text(text: &str, default_via: &str) -> Result<BalancePayloa
         }
     }
 
-    let dcr_val: f64 = dcr
-        .parse()
-        .map_err(|_| "Balance payload missing valid dcr amount".to_string())?;
-    if !dcr_val.is_finite() || !(0.0..=21_000_000.0).contains(&dcr_val) {
-        return Err("Balance dcr amount out of supply range".to_string());
-    }
-    let dcr_val = if dcr_val == 0.0 { 0.0 } else { dcr_val };
-    let dcr_display = format_dcr_float(dcr_val);
+    let atoms = parse_dcr_decimal_atoms(&dcr)?;
+    let dcr_display = format_grouped_dcr_atoms(atoms);
 
-    let fiat_display = fiat
-        .parse::<f64>()
-        .ok()
-        .filter(|n| n.is_finite() && (0.0..1e12).contains(n))
-        .map(|n| format_fiat_amount(if n == 0.0 { 0.0 } else { n }, &currency))
-        .unwrap_or_default();
+    let fiat_display = if fiat.is_empty() {
+        String::new()
+    } else {
+        let n: f64 = fiat
+            .parse()
+            .map_err(|_| "Invalid balance fiat amount".to_string())?;
+        if !n.is_finite() || !(0.0..1e12).contains(&n) {
+            return Err("Balance fiat amount out of range".to_string());
+        }
+        format_fiat_amount(if n == 0.0 { 0.0 } else { n }, &currency)
+    };
 
     let transport = if via.is_empty() {
         sanitize_text(default_via, 20)
@@ -1106,14 +1600,79 @@ pub fn parse_balance_text(text: &str, default_via: &str) -> Result<BalancePayloa
     })
 }
 
-fn format_dcr_float(val: f64) -> String {
-    let mut s = format!("{val:.4}");
-    if val >= 1000.0 {
-        if let Some((int_part, frac)) = s.split_once('.') {
-            s = format!("{}.{frac}", insert_thousands(int_part));
-        }
+/// Parse a fixed-point decimal DCR amount (`"0"`..=`"21000000.00000000"`) into
+/// exact integer atoms without `f64` precision drift or scientific notation.
+fn parse_dcr_decimal_atoms(raw: &str) -> Result<u64, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Balance payload missing valid dcr amount".to_string());
     }
-    format!("{s} DCR")
+    let unsigned = if let Some(rest) = trimmed.strip_prefix('-') {
+        // Only "-0" / "-0.0..." normalizes to 0; any non-zero negative is rejected.
+        let is_neg_zero = !rest.is_empty()
+            && rest.bytes().all(|b| b == b'0' || b == b'.')
+            && rest.bytes().filter(|&b| b == b'.').count() <= 1
+            && rest.bytes().any(|b| b == b'0');
+        if !is_neg_zero {
+            return Err("Balance dcr amount out of supply range".to_string());
+        }
+        return Ok(0);
+    } else {
+        trimmed
+    };
+
+    let (int_str, frac_str) = match unsigned.split_once('.') {
+        Some((i, f)) => {
+            if i.is_empty() || f.is_empty() || f.len() > 8 {
+                return Err("Balance payload missing valid dcr amount".to_string());
+            }
+            (i, f)
+        }
+        None => (unsigned, ""),
+    };
+    if int_str.is_empty()
+        || int_str.len() > 9
+        || !int_str.bytes().all(|b| b.is_ascii_digit())
+        || !frac_str.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err("Balance payload missing valid dcr amount".to_string());
+    }
+
+    let whole: u64 = int_str
+        .parse()
+        .map_err(|_| "Balance payload missing valid dcr amount".to_string())?;
+    let mut frac: u64 = 0;
+    for b in frac_str.bytes() {
+        frac = frac * 10 + u64::from(b - b'0');
+    }
+    for _ in frac_str.len()..8 {
+        frac *= 10;
+    }
+
+    let atoms = whole
+        .checked_mul(ATOMS_PER_DCR as u64)
+        .and_then(|w| w.checked_add(frac))
+        .ok_or_else(|| "Balance dcr amount out of supply range".to_string())?;
+    if atoms > MAX_SUPPLY_ATOMS {
+        return Err("Balance dcr amount out of supply range".to_string());
+    }
+    Ok(atoms)
+}
+
+fn format_grouped_dcr_atoms(atoms: u64) -> String {
+    let whole = atoms / (ATOMS_PER_DCR as u64);
+    let frac = atoms % (ATOMS_PER_DCR as u64);
+    let whole_str = whole.to_string();
+    let grouped = if whole >= 1000 {
+        insert_thousands(&whole_str)
+    } else {
+        whole_str
+    };
+    let mut frac_str = format!("{frac:08}");
+    while frac_str.ends_with('0') && frac_str.len() > 4 {
+        frac_str.pop();
+    }
+    format!("{grouped}.{frac_str} DCR")
 }
 
 fn format_fiat_amount(val: f64, currency: &str) -> String {
@@ -1140,16 +1699,27 @@ fn insert_thousands(digits: &str) -> String {
 }
 
 /// True for Unicode BiDi override/isolate controls, zero-width/invisible format
-/// characters, and Unicode line/paragraph separators that can spoof display text.
+/// characters, Variation Selectors, invisible script fillers, and Unicode Tags
+/// (`U+E0000..=U+E007F`) that can smuggle or spoof on-device display text.
 pub fn is_bidi_or_invisible_char(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}' // SOFT HYPHEN
+            | '\u{034F}' // COMBINING GRAPHEME JOINER
             | '\u{061C}' // ARABIC LETTER MARK
+            | '\u{115F}'..='\u{1160}' // HANGUL CHOSEONG/JUNGSEONG FILLER
+            | '\u{17B4}'..='\u{17B5}' // KHMER VOWEL INHERENT AQ/AA
+            | '\u{180B}'..='\u{180E}' // MONGOLIAN FREE VARIATION SELECTORS & VOWEL SEPARATOR
             | '\u{200B}'..='\u{200F}' // ZWSP, ZWNJ, ZWJ, LRM, RLM
             | '\u{2028}'..='\u{202E}' // LINE/PARA SEP, LRE, RLE, PDF, LRO, RLO
-            | '\u{2060}'..='\u{2069}' // WORD JOINER, invisible math ops, LRI, RLI, FSI, PDI
+            | '\u{2060}'..='\u{206F}' // WORD JOINER, invisible math ops, LRI..PDI, deprecated format controls
+            | '\u{3164}' // HANGUL FILLER
+            | '\u{FE00}'..='\u{FE0F}' // VARIATION SELECTORS 1..16
             | '\u{FEFF}' // BOM / ZWNBSP
+            | '\u{FFA0}' // HALFWIDTH HANGUL FILLER
+            | '\u{FFF9}'..='\u{FFFB}' // INTERLINEAR ANNOTATION ANCHOR/SEPARATOR/TERMINATOR
+            | '\u{E0000}'..='\u{E007F}' // UNICODE TAGS (ASCII smuggling block)
+            | '\u{E0100}'..='\u{E01EF}' // VARIATION SELECTORS SUPPLEMENT
     )
 }
 
@@ -1364,7 +1934,6 @@ pub fn chunk_address(addr: &str) -> ChunkedAddress {
 pub fn encode_hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for &b in bytes {
-        use core::fmt::Write as _;
         let _ = write!(out, "{b:02x}");
     }
     out
@@ -1374,6 +1943,7 @@ pub fn encode_hex_lower(bytes: &[u8]) -> String {
 mod tests {
     use super::*;
     use dcr_rs::airgap::{encode_sign_request, sign_request, InputMeta, OutputMeta};
+    use dcr_rs::blake256::sum256;
     use dcr_rs::{MsgTx, OutPoint, TxIn, TxOut};
 
     #[test]
@@ -1652,11 +2222,6 @@ mod tests {
         assert!(!classified.data_and_script_outputs[0].is_non_standard);
         assert_eq!(classified.data_and_script_outputs[0].display, "koban-bridge");
 
-        let op_rets = extract_op_returns(&decoded.req);
-        assert_eq!(op_rets.len(), 1);
-        assert!(op_rets[0].is_utf8);
-        assert_eq!(op_rets[0].display, "koban-bridge");
-
         let signed_bytes = sign_request(&secp, &master, &decoded.req).unwrap();
         let parsed_signed = MsgTx::parse_full(&signed_bytes).unwrap();
         assert_eq!(parsed_signed.tx_in.len(), 1);
@@ -1882,5 +2447,112 @@ mod tests {
         }
         assert!(dec.is_complete());
         assert_eq!(dec.message().unwrap().unwrap(), big);
+    }
+
+    #[test]
+    fn cbor_duplicate_keys_unicode_tags_fixed_point_balance_and_self_fee_checks() {
+        // 1. CBOR map duplicate-key smuggling & deeply nested unknown keys are refused.
+        let mut dup_msg = Vec::new();
+        {
+            let mut enc = minicbor::Encoder::new(&mut dup_msg);
+            enc.map(7).unwrap();
+            enc.u8(0).unwrap().u8(MESSAGE_FORMAT_VERSION).unwrap();
+            enc.u8(1).unwrap().str("mainnet").unwrap();
+            enc.u8(2).unwrap().u32(0).unwrap();
+            enc.u8(3).unwrap().u32(0).unwrap();
+            enc.u8(4).unwrap().u32(0).unwrap();
+            enc.u8(6).unwrap().str("benign").unwrap();
+            enc.u8(6).unwrap().str("smuggled").unwrap();
+        }
+        assert!(SignMessageRequest::decode_cbor(&dup_msg).is_err());
+
+        // Indefinite top-level CBOR map (0xbf ... 0xff) is refused.
+        assert!(SignMessageRequest::decode_cbor(&[0xbf, 0xff]).is_err());
+
+        // Deeply nested unknown key value (> MAX_CBOR_SKIP_DEPTH) is refused in O(1) stack.
+        let mut deep_cbor = Vec::new();
+        {
+            let mut enc = minicbor::Encoder::new(&mut deep_cbor);
+            enc.map(7).unwrap();
+            enc.u8(0).unwrap().u8(MESSAGE_FORMAT_VERSION).unwrap();
+            enc.u8(1).unwrap().str("mainnet").unwrap();
+            enc.u8(2).unwrap().u32(0).unwrap();
+            enc.u8(3).unwrap().u32(0).unwrap();
+            enc.u8(4).unwrap().u32(0).unwrap();
+            enc.u8(6).unwrap().str("ok").unwrap();
+            enc.u8(99).unwrap();
+            for _ in 0..8 {
+                enc.array(1).unwrap();
+            }
+            enc.u8(1).unwrap();
+        }
+        assert!(SignMessageRequest::decode_cbor(&deep_cbor).is_err());
+
+        // 2. Unicode Tag smuggling (U+E0041) & Hangul filler (U+3164) are stripped/escaped.
+        assert_eq!(sanitize_text("clean\u{E0041}\u{3164}label", 32), "cleanlabel");
+
+        let secp = Secp256k1::new();
+        let app_seed = derive_app_seed_from_master_entropy(&[0x99u8; 32]);
+        let master = master_key_from_app_seed(&app_seed, "", WalletNetwork::Mainnet).unwrap();
+        let acct_pub = master.account_key(&secp, 0).unwrap().neuter(&secp);
+        let mut long_tagged = "Verify".to_string();
+        long_tagged.push('\u{E0041}');
+        long_tagged.push_str(&"A".repeat(300));
+        let tagged_req = SignMessageRequest {
+            version: MESSAGE_FORMAT_VERSION,
+            network: "mainnet".to_string(),
+            account: 0,
+            branch: BRANCH_EXTERNAL,
+            index: 0,
+            account_fp: Some(acct_pub.fingerprint()),
+            message: long_tagged,
+            expected_address: None,
+        };
+        let rev = review_sign_message(&secp, WalletNetwork::Mainnet, &acct_pub, &tagged_req).unwrap();
+        assert!(rev.has_bidi_or_invisible);
+        assert!(rev.message.contains("\\u{E0041}"));
+        assert!(rev.message_hex_truncated);
+
+        // 3. Exact fixed-point balance parser preserves 8dp precision and rejects
+        // scientific notation, malformed non-empty fiat, and >32 non-empty lines.
+        let precise = parse_balance_text("dcr=0.00005000\nfiat=0.01\ncurrency=EUR", "QR").unwrap();
+        assert_eq!(precise.dcr_display, "0.00005 DCR");
+        assert_eq!(precise.fiat_display, "€0.01");
+
+        let max_supply = parse_balance_text("dcr=21000000.00000000", "QR").unwrap();
+        assert_eq!(max_supply.dcr_display, "21,000,000.0000 DCR");
+        assert!(parse_balance_text("dcr=21000000.00000001", "QR").is_err());
+        assert!(parse_balance_text("dcr=1e5", "QR").is_err());
+        assert!(parse_balance_text("dcr=+1.0", "QR").is_err());
+        assert!(parse_balance_text("dcr=1.0\nfiat=abc", "QR").is_err());
+        assert!(parse_balance_text("dcr=1.0\nfiat=-1.0", "QR").is_err());
+
+        let too_many_lines = format!("{}dcr=1.0\n", "k=v\n".repeat(32));
+        assert!(parse_balance_text(&too_many_lines, "QR").is_err());
+
+        // 4. High-fee warning triggers on >0.01 DCR self-transfer / consolidation (0 recipients).
+        assert!(!fee_is_worrying(500_000, &[])); // 0.005 DCR self-consolidation -> normal
+        assert!(fee_is_worrying(2_000_000, &[])); // 0.02 DCR self-consolidation -> worrying!
+
+        // 5. Unix timestamp lock-time renders readable civil UTC date.
+        let fake_summary = ReviewSummary {
+            recipients: vec![],
+            change: vec![],
+            input_total: 100_000,
+            output_total: 90_000,
+            fee: 10_000,
+            lock_time: 1_735_689_600, // 2025-01-01 00:00:00 UTC
+            expiry: 950_000,
+            has_nonfinal_sequence: true,
+            network: Network::Mainnet,
+            account: 0,
+            inputs: vec![],
+            tx_kind: dcr_rs::TxKind::Regular,
+            op_returns: vec![],
+            ticket: None,
+        };
+        let warn = locktime_expiry_warning(&fake_summary).unwrap();
+        assert!(warn.contains("2025-01-01 00:00 UTC"));
+        assert!(warn.contains("Expires at block 950000"));
     }
 }
