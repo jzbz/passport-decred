@@ -77,7 +77,8 @@ export component PageHeader inherits VerticalLayout {
         border-color: Theme.palette-primary;
 
         Text {
-            text: "HIDDEN WALLET ACTIVE · " + WalletState.account-fingerprint;
+            text: "HIDDEN WALLET ACTIVE"
+                + (WalletState.account-fingerprint != "" ? (" · " + WalletState.account-fingerprint) : "");
             color: Theme.palette-primary;
             font-family: Theme.font-primary;
             font-size: 12px;
@@ -270,8 +271,10 @@ export component ConfirmSlider inherits Rectangle {
                 root.drag-offset = 0px;
             } else if (event.kind == PointerEventKind.up) {
                 if (root.max-offset > 0px && root.drag-offset >= root.max-offset * 0.85) {
-                    root.confirmed = true;
-                    root.drag-offset = root.max-offset;
+                    // Reset drag-offset before firing `activated()` so the slider
+                    // never latches into a false "Signed" state if `activated()`
+                    // refuses or stays on the review screen.
+                    root.drag-offset = 0px;
                     root.activated();
                 } else {
                     root.drag-offset = 0px;

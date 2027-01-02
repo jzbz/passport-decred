@@ -18,11 +18,13 @@ pub fn init(state: StoredValue<AppState>) {
 
     ws.on_toggle_network({
         move || {
-            {
+            let ui = {
                 let mut s = state.borrow_mut();
                 s.toggle_network();
                 s.haptics.click();
-            }
+                s.ui()
+            };
+            ui.global::<WalletState>().set_status_banner("".into());
             refresh_home(state);
         }
     });
@@ -94,7 +96,7 @@ pub fn refresh_home(state: StoredValue<AppState>) {
         let s = state.borrow();
         let net = s.network();
         let acct_idx = s.active_account();
-        let acct_name = s.store.account_name(acct_idx);
+        let acct_name = s.account_name(acct_idx);
         let acct_path = net.account_path_string(acct_idx);
         let fp = s.cached_fingerprint(net, acct_idx).unwrap_or_default();
         let pass_active = s.is_passphrase_active();
@@ -161,5 +163,5 @@ pub fn refresh_home(state: StoredValue<AppState>) {
 pub fn go_home(state: StoredValue<AppState>) {
     refresh_home(state);
     let ui = state.borrow().ui();
-    ui.global::<Navigate>().invoke_home(Default::default());
+    ui.global::<Navigate>().invoke_return_home();
 }

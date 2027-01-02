@@ -120,7 +120,7 @@ pub fn init(state: StoredValue<AppState>) {
                 Ok(_) => {
                     ui.global::<WalletState>()
                         .set_status_banner("Hidden wallet activated (session only)".into());
-                    ui.global::<Navigate>().invoke_home(Default::default());
+                    ui.global::<Navigate>().invoke_return_home();
                 }
                 Err(e) => {
                     ui.global::<PassphraseState>()
@@ -157,12 +157,31 @@ pub fn init(state: StoredValue<AppState>) {
             ps.set_draft_passphrase("".into());
             ps.set_preview_fingerprint("".into());
             ps.set_error_message("".into());
+            ps.set_reveal_passphrase(false);
         }
     });
 }
 
 pub fn open(state: StoredValue<AppState>) {
-    let active = state.borrow().is_passphrase_active();
+    let (active, warmed) = {
+        let mut s = state.borrow_mut();
+        let active = s.is_passphrase_active();
+        let warmed = if active {
+            let net = s.network();
+            let acct = s.active_account();
+            if s.cached_fingerprint(net, acct).is_none() {
+                s.account_xpub(net, acct).is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        (active, warmed)
+    };
+    if warmed {
+        crate::home::refresh_home(state);
+    }
     let ui = state.borrow().ui();
     let ps = ui.global::<PassphraseState>();
     ps.set_draft_passphrase("".into());
